@@ -350,10 +350,9 @@ function registerIpc(): void {
     if (needsAcknowledgement(c)) throw new Error('Please confirm the mirror warning before running Clone.');
     configureAuth();
     progress = { phase: 'preparing', itemsDone: 0, itemsTotal: 0, bytesDone: 0, bytesTotal: 0, pairIndex: 0, pairCount: c.pairs.filter((p) => p.enabled).length };
-    broadcast();
     const startedAt = Date.now();
     try {
-      const summary = await runs.start({
+      const run = runs.start({
         client: graphClient(),
         config: c,
         hashCacheFile: path.join(userData, 'hash-cache.json'),
@@ -363,6 +362,10 @@ function registerIpc(): void {
           win?.webContents.send(IPC.progress, p);
         },
       });
+      // Broadcast only now: `runs.running` turns true when start() is called, and the renderer
+      // shows the progress view (and the Cancel button) only for a state with `running: true`.
+      broadcast();
+      const summary = await run;
       await config.update((cfg) => {
         cfg.lastRun = summary;
         if (summary.outcome === 'completed' || summary.outcome === 'completedWithWarnings') cfg.lastSuccessfulRun = { at: summary.finishedAt, summary: summary.summary };

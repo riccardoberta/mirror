@@ -198,6 +198,9 @@ export interface Progress {
   itemsTotal: number;
   bytesDone: number;
   bytesTotal: number;
+  /** Counters of the current phase when it works through a known number of items (folders to create, files to hash, upload, verify or remove). */
+  stepDone?: number;
+  stepTotal?: number;
   pairIndex: number;
   pairCount: number;
 }

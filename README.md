@@ -131,7 +131,7 @@ The main screen shows:
 - the list of pairs (`source path → OneDrive / Remote disk / destination name`), each with an on/off
   switch and the date and outcome of its last attempt and last successful completion;
 - the big **Clone** button (runs all enabled pairs, one after the other);
-- during a run: the current phase, the current file, byte progress for uploads, and a **Cancel** button;
+- during a run: the current phase, the current file, a progress bar with the percentage (bytes and file count for uploads, item counts for hashing, folder creation, verification and removals; animated while the amount of work is still unknown), and a **Cancel** button;
 - the date and outcome of the **last attempt** and of the **last completed** run;
 - **Details** (every issue of the last run with the affected path) and **Settings** (gear icon).
 

@@ -72,8 +72,8 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
   let itemsDone = 0;
   let bytesDone = 0;
   const bytesTotal = plan.stats.bytesToUpload;
-  const emit = (phase: Progress['phase'], message?: string, currentPath?: string): void => {
-    ctx.onProgress?.({ ...ctx.progressBase, phase, message, currentPath, itemsDone, itemsTotal: totalItems, bytesDone, bytesTotal });
+  const emit = (phase: Progress['phase'], message?: string, currentPath?: string, step?: { done: number; total: number }): void => {
+    ctx.onProgress?.({ ...ctx.progressBase, phase, message, currentPath, itemsDone, itemsTotal: totalItems, bytesDone, bytesTotal, stepDone: step?.done, stepTotal: step?.total });
   };
   const checkCancel = (): void => {
     if (signal?.aborted) throw new CancelledError();
@@ -113,10 +113,12 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
     }
 
     // ---------------- Folders (shallow first)
+    const mkdirTotal = plan.ops.filter((o) => o.type === 'mkdir').length;
+    let mkdirDone = 0;
     for (const op of plan.ops) {
       if (op.type !== 'mkdir') continue;
       checkCancel();
-      emit('creatingFolders', 'Creating folders', op.relPath);
+      emit('creatingFolders', 'Creating folders', op.relPath, { done: mkdirDone++, total: mkdirTotal });
       if (isBlocked(op.relPath)) {
         fail('skipped.parentFailed', op.relPath, 'skipped because a parent operation failed');
         copyFailures++;
@@ -171,7 +173,9 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
 
     // ---------------- Uploads (bounded concurrency)
     const uploads = plan.ops.filter((o): o is Extract<PlanOp, { type: 'upload' }> => o.type === 'upload');
-    emit('uploading', 'Uploading files');
+    let uploadsDone = 0;
+    const uploadStep = (): { done: number; total: number } => ({ done: uploadsDone, total: uploads.length });
+    emit('uploading', 'Uploading files', undefined, uploadStep());
     let next = 0;
     const workers = Array.from({ length: Math.max(1, Math.min(8, options.uploadConcurrency)) }, async () => {
       for (;;) {
@@ -182,6 +186,7 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
           fail('skipped.parentFailed', op.relPath, 'skipped because a parent operation failed');
           copyFailures++;
           itemsDone++;
+          uploadsDone++;
           continue;
         }
         const parentRef = folderRefs.get(parentOf(op.relPath));
@@ -189,13 +194,14 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
           fail('skipped.parentMissing', op.relPath, 'parent folder was not created');
           copyFailures++;
           itemsDone++;
+          uploadsDone++;
           continue;
         }
-        emit('uploading', 'Uploading files', op.relPath);
+        emit('uploading', 'Uploading files', op.relPath, uploadStep());
         try {
           const done = await uploadOne(ctx, op.local, parentRef, (delta) => {
             bytesDone += delta;
-            emit('uploading', 'Uploading files', op.relPath);
+            emit('uploading', 'Uploading files', op.relPath, uploadStep());
           });
           receipts.push(done);
           counters.filesUploaded++;
@@ -211,6 +217,8 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
           copyFailures++;
         }
         itemsDone++;
+        uploadsDone++;
+        emit('uploading', 'Uploading files', op.relPath, uploadStep());
       }
     });
     try {
@@ -226,11 +234,11 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
     // ---------------- Verification of uploads
     if (receipts.length > 0) {
       checkCancel();
-      emit('verifying', `Verifying ${receipts.length} uploaded file(s)`);
+      emit('verifying', `Verifying ${receipts.length} uploaded file(s)`, undefined, { done: 0, total: receipts.length });
       const verified = await backend.verifyUploads(
         receipts.map((r) => r.receipt),
         signal,
-        (d, t) => emit('verifying', `Verifying uploaded files (${d}/${t})`),
+        (d, t) => emit('verifying', `Verifying uploaded files (${d}/${t})`, undefined, { done: d, total: t }),
       );
       for (const r of receipts) {
         const v = verified.get(r.receipt.relPath);
@@ -276,10 +284,11 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
       } else {
         checkCancel();
         deletionsExecuted = true;
+        let deletesDone = 0;
         for (const op of deletes) {
           checkCancel();
           const rel = (op as ItemPath).relPath;
-          emit('deleting', 'Removing items no longer in the source', rel);
+          emit('deleting', 'Removing items no longer in the source', rel, { done: deletesDone++, total: deletes.length });
           try {
             if (op.type === 'deleteFile') {
               const r = await backend.deleteFile(op.remote, signal);

@@ -5,7 +5,7 @@ import { Banner, Dot } from './common';
 import { DetailsSheet } from './DetailsSheet';
 import { PairList } from './PairList';
 import { SettingsSheet } from './SettingsSheet';
-import { formatBytes, formatDate, outcomeLabel, outcomeTone, phaseLabel } from './format';
+import { formatDate, outcomeLabel, outcomeTone, phaseLabel, progressMeter } from './format';
 
 interface Props {
   state: AppState;
@@ -188,13 +188,15 @@ export function MainView({ state, progress, isMac, onError }: Props) {
 
 function ProgressView({ progress }: { progress: Progress | undefined }) {
   const p = progress;
-  const determinate = p && p.phase === 'uploading' && p.bytesTotal > 0;
-  const pct = determinate ? Math.min(100, Math.round((p.bytesDone / p.bytesTotal) * 100)) : 0;
+  const meter = p ? progressMeter(p) : { detail: '' };
+  const determinate = meter.fraction !== undefined;
+  const pct = determinate ? Math.round(meter.fraction! * 100) : 0;
+  const label = p ? phaseLabel(p.phase) : 'Starting…';
   return (
     <div className="progress">
       <div className="row between small">
         <span>
-          <b>{p ? phaseLabel(p.phase) : 'Starting…'}</b>
+          <b>{label}</b>
           {p?.pairLabel && p.pairCount > 0 && (
             <span className="muted">
               {' '}
@@ -202,13 +204,22 @@ function ProgressView({ progress }: { progress: Progress | undefined }) {
             </span>
           )}
         </span>
-        <span className="muted">{determinate ? `${formatBytes(p.bytesDone)} / ${formatBytes(p.bytesTotal)}` : p?.message ?? ''}</span>
+        {determinate && <b className="percent">{pct}%</b>}
       </div>
-      <div className={`bar${determinate ? '' : ' indeterminate'}`}>
+      <div
+        className={`bar${determinate ? '' : ' indeterminate'}`}
+        role="progressbar"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={determinate ? pct : undefined}
+        aria-valuetext={determinate ? `${pct}% · ${meter.detail}` : meter.detail || label}
+      >
         <div style={determinate ? { width: `${pct}%` } : undefined} />
       </div>
-      <div className="faint small ellipsis" style={{ minHeight: 16 }}>
-        {p?.currentPath ?? (determinate ? p.message : '')}
+      <div className="row between small" style={{ minHeight: 16, gap: 12 }}>
+        <span className="faint ellipsis">{p?.currentPath ?? ''}</span>
+        <span className="muted nowrap">{meter.detail}</span>
       </div>
     </div>
   );

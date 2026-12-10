@@ -1,21 +1,11 @@
 import type { PairOutcome, RunOutcome } from '@shared/ipc';
 
+export { formatBytes, progressMeter, type ProgressMeter } from '@shared/progress';
+
 export function formatDate(ts: number | undefined): string {
   if (!ts) return '—';
   const d = new Date(ts);
   return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-}
-
-export function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let v = n / 1024;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
 }
 
 export type Tone = 'ok' | 'warn' | 'err' | 'neutral';
@@ -65,7 +55,7 @@ export function phaseLabel(phase: string): string {
     case 'scanningLocal':
       return 'Scanning local folder';
     case 'listingRemote':
-      return 'Listing OneDrive destination';
+      return 'Listing destination';
     case 'hashing':
       return 'Comparing contents';
     case 'planning':

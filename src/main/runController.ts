@@ -78,6 +78,8 @@ export class RunController {
     const hashCache = await loadHashCache(deps.hashCacheFile, log);
     log.info(`Clone started: ${specs.length} pair(s)${usesOneDrive ? `, OneDrive ${config.account!.username} root "${config.root!.name}"` : ''}${usesSftp ? `, remote disk ${config.sftp!.host}:${config.sftp!.rootPath}` : ''}`);
     let lastEmit = 0;
+    let lastPhase: Progress['phase'] | undefined;
+    let lastPair = -1;
     const expectedUserId = config.account?.userId;
     const result: RunResult = await runMirror({
       pairs: specs,
@@ -99,9 +101,13 @@ export class RunController {
       signal,
       log: (m) => log.info(m),
       onProgress: (p) => {
+        // Throttle the stream of byte/file updates, but never drop a change of phase or pair:
+        // the UI would otherwise keep showing the previous phase until the next update.
         const now = Date.now();
-        if (p.phase === 'done' || now - lastEmit > 80) {
+        if (p.phase !== lastPhase || p.pairIndex !== lastPair || now - lastEmit > 80) {
           lastEmit = now;
+          lastPhase = p.phase;
+          lastPair = p.pairIndex;
           deps.onProgress(p);
         }
       },

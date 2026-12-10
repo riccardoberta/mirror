@@ -5,7 +5,7 @@ import { OneDriveBackend } from '../src/core/backends/onedrive.js';
 import { GraphClient } from '../src/core/graph/client.js';
 import { HashCache } from '../src/core/hashing.js';
 import { runMirror } from '../src/core/mirror.js';
-import { DEFAULT_ENGINE_OPTIONS, type EngineOptions, type PairSpec, type RunResult } from '../src/core/types.js';
+import { DEFAULT_ENGINE_OPTIONS, type EngineOptions, type PairSpec, type ProgressListener, type RunResult } from '../src/core/types.js';
 import { FakeGraph, type FakeGraphOptions } from './fakeGraph.js';
 
 export type Tree = Record<string, string | null>; // relPath → content, or null for an empty folder
@@ -37,7 +37,7 @@ export interface Harness {
   hashCache: HashCache;
   options: EngineOptions;
   pair: (sourcePath: string, destName?: string) => Promise<PairSpec>;
-  run: (pairs: PairSpec[], extra?: { signal?: AbortSignal; expectedUserId?: string; options?: Partial<EngineOptions> }) => Promise<RunResult>;
+  run: (pairs: PairSpec[], extra?: { signal?: AbortSignal; expectedUserId?: string; options?: Partial<EngineOptions>; onProgress?: ProgressListener }) => Promise<RunResult>;
 }
 
 export function makeHarness(fakeOpts: FakeGraphOptions = {}, optionOverrides: Partial<EngineOptions> = {}): Harness {
@@ -87,6 +87,7 @@ export function makeHarness(fakeOpts: FakeGraphOptions = {}, optionOverrides: Pa
         options: opts,
         hashCache,
         signal: extra.signal,
+        onProgress: extra.onProgress,
         log: (m) => logs.push(m),
       });
     },

@@ -262,16 +262,28 @@ p {
   flex-direction: column;
   gap: 6px;
 }
+.progress .percent {
+  font-variant-numeric: tabular-nums;
+}
+.progress .ellipsis {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.progress .nowrap {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .bar {
-  height: 6px;
-  border-radius: 3px;
+  height: 8px;
+  border-radius: 4px;
   background: var(--surface-2);
   overflow: hidden;
 }
 .bar > div {
   height: 100%;
   background: var(--accent);
-  border-radius: 3px;
+  border-radius: 4px;
   transition: width 0.2s;
 }
 .bar.indeterminate > div {

@@ -81,8 +81,8 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
   const { pair, options, signal, hashCache, log } = input;
   const startedAt = Date.now();
   const base = { pairIndex: input.pairIndex, pairCount: input.pairs.length, pairId: pair.id, pairLabel: pair.label };
-  const emit = (phase: Progress['phase'], message?: string, currentPath?: string): void =>
-    input.onProgress?.({ ...base, phase, message, currentPath, itemsDone: 0, itemsTotal: 0, bytesDone: 0, bytesTotal: 0 });
+  const emit = (phase: Progress['phase'], message?: string, currentPath?: string, step?: { done: number; total: number }): void =>
+    input.onProgress?.({ ...base, phase, message, currentPath, itemsDone: 0, itemsTotal: 0, bytesDone: 0, bytesTotal: 0, stepDone: step?.done, stepTotal: step?.total });
   const abort = (code: string, message: string, outcome: PairRunResult['outcome'] = 'aborted'): PairRunResult => ({
     pairId: pair.id,
     outcome,
@@ -131,8 +131,8 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
     if (backend.fillRemoteHashes) {
       const need = remoteHashCandidates(local, remote);
       if (need.length > 0) {
-        emit('hashing', `Hashing ${need.length} file(s) at the destination`);
-        await backend.fillRemoteHashes(need, signal, (d, t) => emit('hashing', `Hashing files at the destination (${d}/${t})`));
+        emit('hashing', `Hashing ${need.length} file(s) at the destination`, undefined, { done: 0, total: need.length });
+        await backend.fillRemoteHashes(need, signal, (d, t) => emit('hashing', `Hashing files at the destination (${d}/${t})`, undefined, { done: d, total: t }));
       }
     }
 
@@ -146,7 +146,7 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
       const abs = path.join(pair.sourcePath, ...rel.split('/'));
       let h = hashCache.get(abs, entry.size, entry.mtimeMs, entry.ino);
       if (!h) {
-        emit('hashing', `Comparing file contents (${n + 1}/${candidates.length})`, rel);
+        emit('hashing', `Comparing file contents (${n + 1}/${candidates.length})`, rel, { done: n, total: candidates.length });
         try {
           h = await hashFile(abs, signal);
           if (h.size === entry.size) hashCache.set(abs, entry.size, entry.mtimeMs, entry.ino, h);
