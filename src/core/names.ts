@@ -16,6 +16,35 @@ const RESERVED = new Set([
   'desktop.ini',
 ]);
 
+/**
+ * Characters that OneDrive and Windows (NTFS/Win32) refuse in a file name but macOS allows, with the
+ * look-alike each one is stored as at the destination (the full-width form of the same character).
+ * The substitution is applied to the name used at the destination only: the local file is never
+ * renamed. It is one-way by design: nothing is ever converted back, items are matched by their
+ * destination name, so a local name that already contains a full-width character is left as it is.
+ */
+const SUBSTITUTES: Record<string, string> = {
+  '"': '\uFF02', // ＂
+  '*': '\uFF0A', // ＊
+  ':': '\uFF1A', // ：
+  '<': '\uFF1C', // ＜
+  '>': '\uFF1E', // ＞
+  '?': '\uFF1F', // ？
+  '\\': '\uFF3C', // ＼
+  '|': '\uFF5C', // ｜
+};
+const SUBSTITUTED = /["*:<>?\\|]/g;
+
+/** Name an item gets at the destination: the local name with the forbidden characters substituted. */
+export function toDestinationName(name: string): string {
+  return name.replace(SUBSTITUTED, (c) => SUBSTITUTES[c]!);
+}
+
+/** Office lock files ("~$report.docx"): temporary, owned by the application that has the document open. */
+export function isOfficeLockFile(name: string): boolean {
+  return name.startsWith('~$');
+}
+
 export interface NameValidation {
   ok: boolean;
   reason?: string;

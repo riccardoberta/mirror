@@ -21,6 +21,10 @@ export interface SftpTestServerOptions {
   hashToolBroken?: boolean;
   /** Reject public-key authentication (to test error reporting). */
   rejectAuth?: boolean;
+  /** Emulate a host without long-path support: SFTP operations on native paths of this length or more fail. */
+  maxPath?: number;
+  /** Emulate a hash command that cannot read native paths of this length or more (it prints ERROR). */
+  hashMaxPath?: number;
 }
 
 export class SftpTestServer {
@@ -35,6 +39,8 @@ export class SftpTestServer {
   private readonly drive: string;
   hashToolBroken: boolean;
   rejectAuth: boolean;
+  maxPath: number | undefined;
+  hashMaxPath: number | undefined;
 
   private constructor(baseDir: string, port: number, server: Server, clientKey: string, hostFp: string, opts: SftpTestServerOptions) {
     this.baseDir = baseDir;
@@ -45,6 +51,8 @@ export class SftpTestServer {
     this.drive = opts.drive ?? 'D:';
     this.hashToolBroken = opts.hashToolBroken ?? false;
     this.rejectAuth = opts.rejectAuth ?? false;
+    this.maxPath = opts.maxPath;
+    this.hashMaxPath = opts.hashMaxPath;
   }
 
   static async start(opts: SftpTestServerOptions = {}): Promise<SftpTestServer> {
@@ -96,6 +104,13 @@ export class SftpTestServer {
     const abs = path.resolve(this.baseDir, rel);
     if (!abs.startsWith(this.baseDir)) throw new Error('path escapes base dir');
     return abs;
+  }
+
+  /** Like `local`, for paths received over SFTP: applies the emulated path-length limit of the host. */
+  private resolve(p: string): string {
+    const nativeLength = p.startsWith(`/${this.drive}`) ? p.length - 1 : p.length;
+    if (this.maxPath !== undefined && nativeLength >= this.maxPath) throw new Error('The filename or extension is too long');
+    return this.local(p);
   }
 
   /** Native (Windows-looking) path for a file in the base dir, as the hashing command would receive it. */
@@ -151,7 +166,7 @@ export class SftpTestServer {
       try {
         const flags = flagsToString(pflags) ?? 'r';
         hook('OPEN', filename, flags);
-        const fd = fs.openSync(this.local(filename), flags);
+        const fd = fs.openSync(this.resolve(filename), flags);
         const h = nextHandle++;
         handles.set(h, { fd });
         sftp.handle(reqid, mk(h));
@@ -196,7 +211,7 @@ export class SftpTestServer {
     const statHandler = (lstat: boolean) => (reqid: number, p: string) => {
       try {
         hook(lstat ? 'LSTAT' : 'STAT', p);
-        const st = lstat ? fs.lstatSync(this.local(p)) : fs.statSync(this.local(p));
+        const st = lstat ? fs.lstatSync(this.resolve(p)) : fs.statSync(this.resolve(p));
         sftp.attrs(reqid, attrsOf(st));
       } catch (e) {
         fail(reqid, e);
@@ -207,7 +222,7 @@ export class SftpTestServer {
     sftp.on('SETSTAT', (reqid, p, attrs) => {
       try {
         hook('SETSTAT', p);
-        if (attrs.mtime !== undefined) fs.utimesSync(this.local(p), attrs.atime ?? attrs.mtime, attrs.mtime);
+        if (attrs.mtime !== undefined) fs.utimesSync(this.resolve(p), attrs.atime ?? attrs.mtime, attrs.mtime);
         sftp.status(reqid, STATUS_CODE.OK);
       } catch (e) {
         fail(reqid, e);
@@ -222,7 +237,7 @@ export class SftpTestServer {
     sftp.on('OPENDIR', (reqid, p) => {
       try {
         hook('OPENDIR', p);
-        const dir = this.local(p);
+        const dir = this.resolve(p);
         if (!fs.statSync(dir).isDirectory()) return sftp.status(reqid, STATUS_CODE.FAILURE, 'Not a directory');
         const entries = fs.readdirSync(dir).map((name) => {
           const st = fs.lstatSync(path.join(dir, name));
@@ -245,7 +260,7 @@ export class SftpTestServer {
     sftp.on('MKDIR', (reqid, p) => {
       try {
         hook('MKDIR', p);
-        fs.mkdirSync(this.local(p));
+        fs.mkdirSync(this.resolve(p));
         sftp.status(reqid, STATUS_CODE.OK);
       } catch (e) {
         fail(reqid, e);
@@ -254,7 +269,7 @@ export class SftpTestServer {
     sftp.on('RMDIR', (reqid, p) => {
       try {
         hook('RMDIR', p);
-        fs.rmdirSync(this.local(p));
+        fs.rmdirSync(this.resolve(p));
         sftp.status(reqid, STATUS_CODE.OK);
       } catch (e) {
         fail(reqid, e);
@@ -263,7 +278,7 @@ export class SftpTestServer {
     sftp.on('REMOVE', (reqid, p) => {
       try {
         hook('REMOVE', p);
-        fs.unlinkSync(this.local(p));
+        fs.unlinkSync(this.resolve(p));
         sftp.status(reqid, STATUS_CODE.OK);
       } catch (e) {
         fail(reqid, e);
@@ -272,8 +287,8 @@ export class SftpTestServer {
     sftp.on('RENAME', (reqid, from, to) => {
       try {
         hook('RENAME', from, to);
-        if (fs.existsSync(this.local(to))) return sftp.status(reqid, STATUS_CODE.FAILURE, 'Target exists'); // Windows semantics
-        fs.renameSync(this.local(from), this.local(to));
+        if (fs.existsSync(this.resolve(to))) return sftp.status(reqid, STATUS_CODE.FAILURE, 'Target exists'); // Windows semantics
+        fs.renameSync(this.resolve(from), this.resolve(to));
         sftp.status(reqid, STATUS_CODE.OK);
       } catch (e) {
         fail(reqid, e);
@@ -303,6 +318,10 @@ export class SftpTestServer {
       const out: string[] = [];
       for (const l of lines) {
         const native = Buffer.from(l, 'base64').toString('utf8');
+        if (this.hashMaxPath !== undefined && native.length >= this.hashMaxPath) {
+          out.push(`${l}\tERROR\t0`);
+          continue;
+        }
         try {
           const abs = this.fromNative(native);
           const st = fs.statSync(abs);

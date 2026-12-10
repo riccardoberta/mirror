@@ -23,9 +23,11 @@ corresponding path on OneDrive (if any) is **protected**: Mirror neither uploads
 |---|---|
 | Symbolic links (files or folders) | Not followed, not uploaded (`local.symlink`). Links pointing outside the source are therefore never traversed. Aliases (Finder) are regular files and are uploaded as the small alias file they are. |
 | Sockets, FIFOs, devices | `local.special`. |
-| Names with `" * : < > ? / \ |` or control characters, names ending with `.`, with leading/trailing spaces, longer than 255 chars, reserved names (`CON`, `PRN`, `AUX`, `NUL`, `COM0–9`, `LPT0–9`, `.lock`, `desktop.ini`), names starting with `~$` or containing `_vti_` | `local.invalidName`. Folders with invalid names are not descended into. |
-| Two siblings whose names differ only by case or Unicode normalization (`Report.pdf` / `report.pdf`, `Café` NFC / NFD) | OneDrive is case-insensitive and cannot hold both: `local.caseCollision`; **both** items (and their subtrees) are left out and their remote paths protected. |
-| Full OneDrive path longer than 400 characters | `local.pathTooLong`. |
+| Names containing `" * : < > ? \ |` | Mirrored. At the destination each of these characters is stored as its full-width look-alike (`＂ ＊ ： ＜ ＞ ？ ＼ ｜`); the local file is never renamed. The substitution is one-way: items are matched by their destination name, nothing is converted back. |
+| Office lock files: files whose name starts with `~$` | Always skipped, like the excluded names (not reported). A *folder* starting with `~$` is `local.invalidName`. |
+| Names with control characters, names ending with `.`, with leading/trailing spaces, longer than 255 chars, reserved names (`CON`, `PRN`, `AUX`, `NUL`, `COM0–9`, `LPT0–9`, `.lock`, `desktop.ini`), names containing `_vti_` | `local.invalidName`. Folders with invalid names are not descended into. |
+| Two siblings whose names differ only by case or Unicode normalization (`Report.pdf` / `report.pdf`, `Café` NFC / NFD), or that become equal after the substitution above (`a?.txt` / `a？.txt`) | The destination cannot hold both: `local.caseCollision`; **both** items (and their subtrees) are left out and their remote paths protected. |
+| Full path at the destination longer than the limit: 400 characters on OneDrive; on a Windows remote disk 240, or 4000 when the machine accepts long paths | `local.pathTooLong`. |
 | iCloud "evicted" placeholders (`.name.icloud`) | `local.cloudPlaceholder` — download the file locally first. Files that are *dataless* in other ways (zero allocated blocks) are read normally; reading triggers the system's on-demand download, and a read failure is reported. |
 | Files unreadable at hash time | `local.unreadable`; the remote copy is protected. |
 
@@ -86,9 +88,12 @@ name, or changing a root never deletes the old destination folder.
 
 ## Remote disk specifics
 
-- Names follow the Windows/NTFS rules (same forbidden characters and reserved names as OneDrive);
-  the full path limit is 240 characters on Windows unless long paths are enabled; NTFS is
-  case-insensitive (case collisions are reported like on OneDrive).
+- Names follow the Windows/NTFS rules (same substituted characters and reserved names as OneDrive);
+  NTFS is case-insensitive (case collisions are reported like on OneDrive).
+- Full paths on Windows are limited to 240 characters by default. When a source contains longer
+  paths, Mirror checks whether the remote machine accepts them (it creates and removes a test folder
+  `.mirror-probe-…` in the root, storing and hashing a file at a path of more than 300 characters) and
+  raises the limit to 4000 when it does. Otherwise the over-long items are reported with the reason.
 - Modification times are preserved with one-second precision; nothing else (permissions, xattrs) is.
 - Mirror's bookkeeping files `.mirror-destination.json` (root) and `.mirror-manifest.json`
   (each destination) live next to your data; local items with these names, or ending in

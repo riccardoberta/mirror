@@ -1,11 +1,10 @@
-import * as path from 'node:path';
 import { type DestinationBackend, DestinationError } from './backend.js';
 import { executePlan } from './executor.js';
 import { CancelledError, describeError, isAbortError } from './graph/errors.js';
 import { type FileHashes, HashCache, hashFile } from './hashing.js';
 import { PlanAbort, buildPlan, hashCandidates, remoteHashCandidates } from './planner.js';
-import { ScanError, scanLocal, scanOptionsFrom } from './scanner.js';
-import type { EngineOptions, Issue, PairRunResult, PairSpec, Progress, ProgressListener, RunResult } from './types.js';
+import { ScanError, scanLocal, scanOptionsFrom, sourcePathOf } from './scanner.js';
+import type { EngineOptions, Issue, LocalInventory, PairRunResult, PairSpec, Progress, ProgressListener, RunResult } from './types.js';
 
 export interface MirrorRunInput {
   pairs: PairSpec[];
@@ -110,11 +109,30 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
 
     // ---- 2. Local inventory (strict).
     emit('scanningLocal', 'Scanning local folder');
-    const scanOpts = scanOptionsFrom({ ...options, maxPathLength: info.maxPathLength }, info.destinationPrefixLength, signal);
-    scanOpts.onProgress = (files, dirs) => emit('scanningLocal', `Scanning local folder (${files} files, ${dirs} folders)`);
-    let local;
+    let maxPathLength = info.maxPathLength;
+    const scan = (withProgress: boolean): Promise<LocalInventory> => {
+      const scanOpts = scanOptionsFrom({ ...options, maxPathLength }, info.destinationPrefixLength, signal);
+      if (withProgress) scanOpts.onProgress = (files, dirs) => emit('scanningLocal', `Scanning local folder (${files} files, ${dirs} folders)`);
+      return scanLocal(pair.sourcePath, scanOpts);
+    };
+    let local: LocalInventory;
     try {
-      local = await scanLocal(pair.sourcePath, scanOpts);
+      local = await scan(true);
+      // Paths over the destination's default limit: ask the destination whether it can take longer
+      // ones (it is asked only now, because the check may write a test item) and scan again if so.
+      if (info.extendPathLimit && local.problems.some((p) => p.kind === 'pathTooLong')) {
+        emit('preparing', 'Checking long path support at the destination');
+        const extended = await info.extendPathLimit(signal);
+        if (extended.maxPathLength > maxPathLength) {
+          log(`[${pair.label} → ${backend.label}] long paths accepted by the destination: path limit raised from ${maxPathLength} to ${extended.maxPathLength} characters`);
+          maxPathLength = extended.maxPathLength;
+          emit('scanningLocal', 'Scanning local folder');
+          local = await scan(true);
+        } else if (extended.note) {
+          log(`[${pair.label} → ${backend.label}] path limit stays at ${maxPathLength} characters: ${extended.note}`);
+          for (const p of local.problems) if (p.kind === 'pathTooLong') p.detail += ` (${extended.note})`;
+        }
+      }
     } catch (err) {
       if (err instanceof ScanError) {
         if (err.code === 'cancelled') throw new CancelledError();
@@ -122,6 +140,8 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
       }
       throw err;
     }
+    const substituted = [...local.entries.values()].filter((e) => e.sourceRelPath !== undefined && e.name !== e.sourceRelPath.slice(e.sourceRelPath.lastIndexOf('/') + 1)).length;
+    if (substituted > 0) log(`[${pair.label} → ${backend.label}] ${substituted} item(s) with characters not allowed at the destination are stored under substituted names`);
 
     // ---- 3. Remote inventory (complete).
     emit('listingRemote', 'Listing destination');
@@ -143,7 +163,7 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
     for (const rel of candidates) {
       if (signal?.aborted) throw new CancelledError();
       const entry = local.entries.get(rel)!;
-      const abs = path.join(pair.sourcePath, ...rel.split('/'));
+      const abs = sourcePathOf(pair.sourcePath, entry);
       let h = hashCache.get(abs, entry.size, entry.mtimeMs, entry.ino);
       if (!h) {
         emit('hashing', `Comparing file contents (${n + 1}/${candidates.length})`, rel, { done: n, total: candidates.length });
@@ -190,7 +210,7 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
       signal,
       onProgress: input.onProgress,
       progressBase: base,
-      rescan: () => scanLocal(pair.sourcePath, scanOptionsFrom({ ...options, maxPathLength: info.maxPathLength }, info.destinationPrefixLength, signal)),
+      rescan: () => scan(false),
       initialIssues: planned.issues,
       startedAt,
       log,

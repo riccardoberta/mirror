@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { collisionKey, depthOf, parentOf, pathKey, validateOneDriveName } from '../src/core/names.js';
+import { collisionKey, depthOf, isOfficeLockFile, parentOf, pathKey, toDestinationName, validateOneDriveName } from '../src/core/names.js';
 
 describe('validateOneDriveName', () => {
   it('accepts ordinary names, including hidden ones and bundles', () => {
@@ -22,6 +22,32 @@ describe('validateOneDriveName', () => {
     expect(validateOneDriveName('a ').ok).toBe(false);
     expect(validateOneDriveName('a.').ok).toBe(false);
     expect(validateOneDriveName('x'.repeat(256)).ok).toBe(false);
+  });
+});
+
+describe('toDestinationName', () => {
+  it('substitutes every character the destination forbids with its full-width look-alike', () => {
+    expect(toDestinationName('a"b*c:d<e>f?g\\h|i')).toBe('a＂b＊c：d＜e＞f？g＼h｜i');
+    expect(toDestinationName('Gestione Domande Procedure Selettive | Servizi Online.webloc')).toBe('Gestione Domande Procedure Selettive ｜ Servizi Online.webloc');
+    expect(toDestinationName('LETTERE PER L?ESTRAZIONE.pdf')).toBe('LETTERE PER L？ESTRAZIONE.pdf');
+  });
+  it('yields a name the destination accepts, of the same length', () => {
+    for (const n of ['a:b', 'a*b', 'a?b', 'a"b', 'a<b', 'a>b', 'a|b', 'a\\b', '??', 'what? | why?.txt']) {
+      expect(validateOneDriveName(toDestinationName(n)).ok, n).toBe(true);
+      expect(toDestinationName(n).length).toBe(n.length);
+    }
+  });
+  it('leaves other names alone, including ones that already contain a full-width character', () => {
+    for (const n of ['Report.pdf', 'Ciao — è ok.txt', 'già？fatto.txt', '.gitignore']) expect(toDestinationName(n)).toBe(n);
+    expect(toDestinationName(toDestinationName('a?b'))).toBe(toDestinationName('a?b'));
+  });
+  it('does not make the other invalid names valid', () => {
+    for (const n of ['CON', 'a.', ' a', 'a\u0001b']) expect(validateOneDriveName(toDestinationName(n)).ok, n).toBe(false);
+  });
+  it('recognises Office lock files', () => {
+    expect(isOfficeLockFile('~$missione esame finale15ciclo.doc')).toBe(true);
+    expect(isOfficeLockFile('~ report.docx')).toBe(false);
+    expect(isOfficeLockFile('report~$.docx')).toBe(false);
   });
 });
 

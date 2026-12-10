@@ -11,8 +11,14 @@ export type RelPath = string;
 export type LocalKind = 'file' | 'dir';
 
 export interface LocalEntry {
+  /**
+   * Path of the item at the destination, relative to the pair. It equals the path on disk except
+   * for the characters the destination cannot store, which are substituted (see toDestinationName).
+   */
   relPath: RelPath;
-  /** Name of the last path component (as on disk). */
+  /** Path on disk relative to the source folder; set only when it differs from `relPath`. */
+  sourceRelPath?: RelPath;
+  /** Name of the last path component, as stored at the destination. */
   name: string;
   kind: LocalKind;
   size: number;
@@ -27,15 +33,18 @@ export interface LocalEntry {
 export type LocalProblemKind =
   | 'symlink' // symbolic link (not followed, never uploaded)
   | 'special' // socket, FIFO, device, etc.
-  | 'invalidName' // name not representable on OneDrive
-  | 'caseCollision' // two siblings differ only by case / Unicode normalization
+  | 'invalidName' // name not representable at the destination, even after substituting forbidden characters
+  | 'caseCollision' // two siblings get the same destination name (case, Unicode normalization, substituted characters)
   | 'cloudPlaceholder' // ".icloud" placeholder, content not on disk
   | 'pathTooLong'
   | 'unreadable'; // stat/read failed for this item (scan is still complete)
 
 export interface LocalProblem {
   kind: LocalProblemKind;
+  /** Destination-relative path (what must be protected at the destination). */
   relPath: RelPath;
+  /** Path on disk relative to the source folder; set only when it differs from `relPath`. */
+  sourceRelPath?: RelPath;
   detail: string;
 }
 
@@ -45,7 +54,7 @@ export interface LocalInventory {
   entries: Map<RelPath, LocalEntry>;
   /** Items that cannot be mirrored. They are reported, never silently skipped. */
   problems: LocalProblem[];
-  /** Excluded by configured name filters (e.g. .DS_Store). Informational only. */
+  /** Source paths excluded by the name filters (e.g. .DS_Store) or as Office lock files ("~$…"). Informational only. */
   excluded: RelPath[];
   scannedAt: number;
 }

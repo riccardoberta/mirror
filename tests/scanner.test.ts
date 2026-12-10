@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ScanError, scanLocal, scanOptionsFrom } from '../src/core/scanner.js';
+import { ScanError, scanLocal, scanOptionsFrom, sourcePathOf } from '../src/core/scanner.js';
 import { DEFAULT_ENGINE_OPTIONS } from '../src/core/types.js';
 import { makeTempDir } from './helpers.js';
 
@@ -53,11 +53,54 @@ describe('scanLocal', () => {
   });
 
   it('reports invalid names and does not descend into invalid folders', async () => {
-    const dir = await makeTempDir({ 'bad:name.txt': 'x', 'bad*dir/inner.txt': 'y', 'ok.txt': 'z', 'CON': 'c', '.photo.jpg.icloud': 'p' });
+    const dir = await makeTempDir({ 'ends with a period.': 'x', 'aux/inner.txt': 'y', 'ok.txt': 'z', 'CON': 'c', '.photo.jpg.icloud': 'p', '~$folder/f.txt': 'f' });
     const inv = await scanLocal(dir, opts());
     expect([...inv.entries.keys()]).toEqual(['ok.txt']);
-    expect(inv.problems.map((p) => p.relPath).sort()).toEqual(['.photo.jpg.icloud', 'CON', 'bad*dir', 'bad:name.txt']);
+    expect(inv.problems.map((p) => p.relPath).sort()).toEqual(['.photo.jpg.icloud', 'CON', 'aux', 'ends with a period.', '~$folder']);
     expect(inv.problems.find((p) => p.relPath === '.photo.jpg.icloud')?.kind).toBe('cloudPlaceholder');
+    expect(inv.problems.filter((p) => p.kind === 'invalidName').map((p) => p.relPath).sort()).toEqual(['CON', 'aux', 'ends with a period.', '~$folder']);
+  });
+
+  it('gives items with forbidden characters a substituted name at the destination, and keeps the path on disk', async () => {
+    const dir = await makeTempDir({
+      'Gestione Domande | Servizi Online.webloc': 'link',
+      'Docs/LETTERE PER L?ESTRAZIONE.pdf': 'pdf',
+      'Dir: one/plain.txt': 'plain',
+      'Dir: one/say "hi" <now>.txt': 'quoted',
+      'già？fullwidth.txt': 'kept',
+      'ok.txt': 'ok',
+    });
+    const inv = await scanLocal(dir, opts());
+    expect(inv.problems).toEqual([]);
+    expect([...inv.entries.keys()].sort()).toEqual(
+      ['Dir： one', 'Dir： one/plain.txt', 'Dir： one/say ＂hi＂ ＜now＞.txt', 'Docs', 'Docs/LETTERE PER L？ESTRAZIONE.pdf', 'Gestione Domande ｜ Servizi Online.webloc', 'già？fullwidth.txt', 'ok.txt'].sort(),
+    );
+    // The name is the destination one; the path on disk is kept only where it differs.
+    expect(inv.entries.get('Docs/LETTERE PER L？ESTRAZIONE.pdf')).toMatchObject({ name: 'LETTERE PER L？ESTRAZIONE.pdf', sourceRelPath: 'Docs/LETTERE PER L?ESTRAZIONE.pdf' });
+    expect(inv.entries.get('Dir： one')).toMatchObject({ name: 'Dir： one', kind: 'dir', sourceRelPath: 'Dir: one' });
+    // A plain name inside a substituted folder still needs the real path of its parent.
+    expect(inv.entries.get('Dir： one/plain.txt')).toMatchObject({ name: 'plain.txt', sourceRelPath: 'Dir: one/plain.txt' });
+    for (const rel of ['ok.txt', 'Docs', 'già？fullwidth.txt']) expect(inv.entries.get(rel)?.sourceRelPath, rel).toBeUndefined();
+    // Every entry can be read back from disk through sourcePathOf.
+    expect(await fs.readFile(sourcePathOf(dir, inv.entries.get('Dir： one/say ＂hi＂ ＜now＞.txt')!), 'utf8')).toBe('quoted');
+    expect(await fs.readFile(sourcePathOf(dir, inv.entries.get('ok.txt')!), 'utf8')).toBe('ok');
+  });
+
+  it('reports two names that become the same destination name, instead of letting one overwrite the other', async () => {
+    const dir = await makeTempDir({ 'what?.txt': 'ascii', 'what？.txt': 'fullwidth', 'other.txt': 'o' });
+    const inv = await scanLocal(dir, opts());
+    expect([...inv.entries.keys()]).toEqual(['other.txt']);
+    const collisions = inv.problems.filter((p) => p.kind === 'caseCollision');
+    expect(collisions.map((p) => p.relPath)).toEqual(['what？.txt', 'what？.txt']);
+    expect(collisions.map((p) => p.sourceRelPath ?? p.relPath).sort()).toEqual(['what?.txt', 'what？.txt'].sort());
+  });
+
+  it('skips Office lock files ("~$…") like the configured exclusions, without reporting them', async () => {
+    const dir = await makeTempDir({ 'Curriculum/~$ - CV - WebSite.docx': 'lock', 'Curriculum/CV - WebSite.docx': 'cv', '~$nvenzione.rtf': 'lock', '~ not a lock.txt': 'n' });
+    const inv = await scanLocal(dir, opts());
+    expect(inv.problems).toEqual([]);
+    expect([...inv.entries.keys()].sort()).toEqual(['Curriculum', 'Curriculum/CV - WebSite.docx', '~ not a lock.txt']);
+    expect(inv.excluded.sort()).toEqual(['Curriculum/~$ - CV - WebSite.docx', '~$nvenzione.rtf']);
   });
 
   it('reports case collisions and removes both siblings from the mirrorable set', async () => {
@@ -93,7 +136,7 @@ describe('scanLocal', () => {
     }
   });
 
-  it('enforces the OneDrive path length limit', async () => {
+  it('enforces the destination path length limit', async () => {
     const long = 'x'.repeat(200);
     const dir = await makeTempDir({ [`${long}/${long}/f.txt`]: 'f' });
     const inv = await scanLocal(dir, scanOptionsFrom(DEFAULT_ENGINE_OPTIONS, 20));

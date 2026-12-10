@@ -34,7 +34,7 @@ export function DetailsSheet({ state, onClose }: { state: AppState; onClose: () 
             {run.outcome !== 'completed' && (
               <p className="small muted">
                 A run is reported as completed only when every enabled folder was mirrored and verified with no errors. Items listed below were not mirrored;
-                nothing was deleted on OneDrive for pairs that were skipped.
+                nothing was deleted at the destination for pairs that were skipped.
               </p>
             )}
           </section>

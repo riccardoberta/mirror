@@ -139,6 +139,51 @@ describe('mirror run (simulated Graph)', () => {
   });
 });
 
+describe('names the destination cannot store (simulated Graph)', () => {
+  it('mirrors items with forbidden characters under substituted names, and keeps matching them on later runs', async () => {
+    const h = makeHarness();
+    const src = await makeTempDir({ 'Gestione | Servizi.webloc': 'link', 'Docs: 2018/LETTERE PER L?ESTRAZIONE.pdf': 'pdf', 'Docs: 2018/plain.txt': 'plain', 'ok.txt': 'ok' });
+    const pair = await h.pair(src);
+    const first = await h.run([pair]);
+    expect(first.outcome, JSON.stringify(first.pairs[0]?.issues)).toBe('completed');
+    expect(first.pairs[0]?.counters).toMatchObject({ foldersCreated: 1, filesUploaded: 4, failed: 0 });
+    expect(treeOf(h.fake, destId(pair))).toEqual({
+      'Docs： 2018': null,
+      'Docs： 2018/LETTERE PER L？ESTRAZIONE.pdf': 'pdf',
+      'Docs： 2018/plain.txt': 'plain',
+      'Gestione ｜ Servizi.webloc': 'link',
+      'ok.txt': 'ok',
+    });
+
+    // Nothing to do on the next run: the substituted items are recognised as the same items.
+    h.fake.requests.length = 0;
+    const second = await h.run([pair]);
+    expect(second.outcome).toBe('completed');
+    expect(second.pairs[0]?.counters).toMatchObject({ filesUploaded: 0, foldersCreated: 0, filesDeleted: 0, foldersDeleted: 0, unchanged: 4 });
+    expect(requestsMatching(h.fake, 'PUT', /./)).toBe(0);
+    expect(requestsMatching(h.fake, 'DELETE', /./)).toBe(0);
+
+    // A change and a removal on the Mac reach the substituted items.
+    await fs.writeFile(path.join(src, 'Docs: 2018', 'LETTERE PER L?ESTRAZIONE.pdf'), 'pdf v2');
+    await fs.rm(path.join(src, 'Gestione | Servizi.webloc'));
+    const third = await h.run([pair]);
+    expect(third.outcome).toBe('completed');
+    expect(third.pairs[0]?.counters).toMatchObject({ filesUploaded: 1, filesDeleted: 1 });
+    expect(treeOf(h.fake, destId(pair))).toEqual({ 'Docs： 2018': null, 'Docs： 2018/LETTERE PER L？ESTRAZIONE.pdf': 'pdf v2', 'Docs： 2018/plain.txt': 'plain', 'ok.txt': 'ok' });
+    // The files on the Mac keep their names.
+    expect((await fs.readdir(path.join(src, 'Docs: 2018'))).sort()).toEqual(['LETTERE PER L?ESTRAZIONE.pdf', 'plain.txt']);
+  });
+
+  it('Office lock files are left out without making the run incomplete', async () => {
+    const h = makeHarness();
+    const src = await makeTempDir({ 'Tesi/~$missione esame.doc': 'lock', 'Tesi/missione esame.doc': 'doc' });
+    const pair = await h.pair(src);
+    const res = await h.run([pair]);
+    expect(res.outcome, JSON.stringify(res.pairs[0]?.issues)).toBe('completed');
+    expect(treeOf(h.fake, destId(pair))).toEqual({ Tesi: null, 'Tesi/missione esame.doc': 'doc' });
+  });
+});
+
 describe('safety boundaries (simulated Graph)', () => {
   it('a missing source aborts the pair and deletes nothing remotely', async () => {
     const h = makeHarness();

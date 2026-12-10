@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { safeStorage } from 'electron';
-import { MARKER_NAME, powershellHashCommand, posixHashCommand, readMarker, writeMarker } from '../core/backends/sftp.js';
+import { MARKER_NAME, powershellHashCommand, posixHashCommand, probeLongPaths, readMarker, writeMarker } from '../core/backends/sftp.js';
 import { SftpConnection, type SftpConnectionSettings, SftpError, isWindowsPath, joinSftp, toNativePath, toSftpPath } from '../core/backends/sftpConnection.js';
 import { validateOneDriveName } from '../core/names.js';
 import type { SftpTestResult } from '../shared/ipc.js';
@@ -45,7 +45,11 @@ export function decryptPassphrase(s: PersistedSftp): string | undefined {
   return safeStorage.decryptString(Buffer.from(s.passphraseEncrypted, 'base64'));
 }
 
-/** Connects, inspects root/marker and the hashing tool. Does not change anything on the remote disk. */
+/**
+ * Connects, inspects root/marker and the hashing tool. Nothing on the remote disk is changed, with
+ * one exception: in a Windows root that already carries this Mirror's marker, a temporary test
+ * folder is created and removed to check whether the machine accepts paths over 260 characters.
+ */
 export async function testConnection(s: PersistedSftp): Promise<SftpTestResult & { connectionOk: boolean }> {
   let conn: SftpConnection;
   try {
@@ -74,10 +78,22 @@ export async function testConnection(s: PersistedSftp): Promise<SftpTestResult &
       hashToolMessage = 'remote hashing disabled: files are compared by size only';
     }
 
+    // Long paths: only in a root that is already ours (marker matches), never in a folder not yet set up.
+    let longPathsOk: boolean | undefined;
+    let longPathsMessage: string | undefined;
+    if (isWindowsPath(root) && markerMatches) {
+      const probe = await probeLongPaths(conn, root, hashToolOk ? s.hashCommand : 'none');
+      longPathsOk = probe.ok;
+      longPathsMessage = probe.ok
+        ? 'Long paths (over 260 characters) are supported.'
+        : `Long paths (over 260 characters) are not supported: ${probe.reason}. Items with a longer path at the destination are reported and not mirrored until long paths are enabled on the remote machine.`;
+    }
+
     const parts = [`Connected to ${s.host} as ${s.username}.`];
     parts.push(rootExists ? (marker ? (markerMatches ? `Root ${toNativePath(root)} found with the expected Mirror marker.` : `Root ${toNativePath(root)} has a marker of a different Mirror root (${marker.mirrorRootId}).`) : `Root ${toNativePath(root)} exists but has no Mirror marker yet.`) : `Root ${toNativePath(root)} does not exist yet (it will be created when you set it up).`);
     if (!isWindowsPath(root) && s.hashCommand === 'powershell') parts.push('Note: the root is a POSIX path but the hash command is PowerShell.');
-    parts.push(hashToolMessage);
+    parts.push(hashToolMessage.endsWith('.') ? hashToolMessage : `${hashToolMessage}.`);
+    if (longPathsMessage) parts.push(longPathsMessage);
     return {
       ok: true,
       connectionOk: true,
@@ -88,6 +104,8 @@ export async function testConnection(s: PersistedSftp): Promise<SftpTestResult &
       markerMatches,
       hashToolOk,
       hashToolMessage,
+      longPathsOk,
+      longPathsMessage,
     };
   } catch (err) {
     return { ok: false, connectionOk: true, hostKeyFingerprint: conn.hostKeyFingerprint, message: err instanceof Error ? err.message : String(err) };

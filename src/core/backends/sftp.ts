@@ -1,6 +1,6 @@
 import { createReadStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Stats } from 'ssh2';
 import {
   type DeleteFolderResult,
@@ -120,9 +120,25 @@ export class SftpBackend implements DestinationBackend {
     const windows = isWindowsPath(this.destPath);
     return {
       destinationPrefixLength: toNativePath(this.destPath).length,
-      maxPathLength: windows ? this.maxPathLength : 4000,
+      // Windows: the classic limit unless the machine proves it accepts long paths (checked on demand).
+      maxPathLength: windows ? this.maxPathLength : LONG_PATH_LIMIT,
+      extendPathLimit: windows ? (sig) => this.extendPathLimit(sig) : undefined,
       hashAlgorithm: this.hashingAvailable ? 'sha1Hash' : 'none',
     };
+  }
+
+  /** Raises the path limit when the remote Windows machine stores and hashes a test file at a long path. */
+  private async extendPathLimit(signal?: AbortSignal): Promise<{ maxPathLength: number; note?: string }> {
+    const c = await this.connection(signal);
+    // The host key identifies the machine: a different machine behind the same address is checked again.
+    const cacheKey = `${this.target.connection.host}:${this.target.connection.port ?? 22}|${c.hostKeyFingerprint ?? ''}|${this.rootPath}`;
+    if (longPathsConfirmed.has(cacheKey)) return { maxPathLength: LONG_PATH_LIMIT };
+    const probe = await probeLongPaths(c, this.rootPath, this.hashingAvailable ? this.target.hashCommand : 'none', signal);
+    if (probe.ok) {
+      longPathsConfirmed.add(cacheKey); // only successes are remembered: a failure is re-checked at the next run
+      return { maxPathLength: LONG_PATH_LIMIT };
+    }
+    return { maxPathLength: this.maxPathLength, note: `the remote Windows machine did not accept a longer test path: ${probe.reason}. Enable long paths on it (see docs/REMOTE_DISK_SFTP.md)` };
   }
 
   /* ------------------------------ inventory ----------------------------- */
@@ -386,33 +402,118 @@ export class SftpBackend implements DestinationBackend {
 
   /** Hashes remote files in batches on the remote machine. Keys of the result are SFTP paths. */
   async hashRemote(paths: string[], signal?: AbortSignal, onProgress?: (done: number, total: number) => void): Promise<Map<string, { sha1?: string; size: number }>> {
-    const c = await this.connection(signal);
-    const out = new Map<string, { sha1?: string; size: number }>();
-    const batchSize = 400;
-    for (let i = 0; i < paths.length; i += batchSize) {
-      if (signal?.aborted) throw new CancelledError();
-      const batch = paths.slice(i, i + batchSize);
-      const stdin = batch.map((p) => Buffer.from(toNativePath(p), 'utf8').toString('base64')).join('\n') + '\n';
-      const command = this.target.hashCommand === 'powershell' ? powershellHashCommand() : posixHashCommand();
-      const res = await c.exec(command, stdin, signal);
-      if (res.code !== 0 && res.stdout.trim() === '') {
-        // Hashing tool unavailable (e.g. no PowerShell): callers degrade to size-only verification with a warning.
-        throw new SftpError(`remote hashing failed (exit ${res.code}): ${res.stderr.trim().slice(0, 300) || 'no output'}`, 'hashTool');
-      }
-      const decoded = new Map<string, string>();
-      for (const p of batch) decoded.set(Buffer.from(toNativePath(p), 'utf8').toString('base64'), p);
-      for (const line of res.stdout.split(/\r?\n/)) {
-        const [b64, hash, size] = line.split('\t');
-        if (!b64 || !hash) continue;
-        const p = decoded.get(b64.trim());
-        if (!p) continue;
-        if (hash === 'MISSING' || hash === 'ERROR') out.set(p, { size: -1 });
-        else out.set(p, { sha1: hash.trim().toUpperCase(), size: Number(size) });
-      }
-      onProgress?.(Math.min(paths.length, i + batch.length), paths.length);
-    }
-    return out;
+    return hashRemotePaths(await this.connection(signal), this.target.hashCommand, paths, signal, onProgress);
   }
+}
+
+/** Path limit used where long paths are supported (POSIX, or Windows after a successful probe). */
+const LONG_PATH_LIMIT = 4000;
+/** "host:port|host key|root" of the Windows destinations that accepted long paths during this app session. */
+const longPathsConfirmed = new Set<string>();
+
+/**
+ * Hashes remote files in batches with the configured command. Keys of the result are SFTP paths;
+ * a file the command could not read has size -1. Throws SftpError('hashTool') when the command
+ * itself is unavailable.
+ */
+export async function hashRemotePaths(
+  c: SftpConnection,
+  hashCommand: HashCommand,
+  paths: string[],
+  signal?: AbortSignal,
+  onProgress?: (done: number, total: number) => void,
+): Promise<Map<string, { sha1?: string; size: number }>> {
+  const out = new Map<string, { sha1?: string; size: number }>();
+  const batchSize = 400;
+  for (let i = 0; i < paths.length; i += batchSize) {
+    if (signal?.aborted) throw new CancelledError();
+    const batch = paths.slice(i, i + batchSize);
+    const stdin = batch.map((p) => Buffer.from(toNativePath(p), 'utf8').toString('base64')).join('\n') + '\n';
+    const command = hashCommand === 'powershell' ? powershellHashCommand() : posixHashCommand();
+    const res = await c.exec(command, stdin, signal);
+    if (res.code !== 0 && res.stdout.trim() === '') {
+      // Hashing tool unavailable (e.g. no PowerShell): callers degrade to size-only verification with a warning.
+      throw new SftpError(`remote hashing failed (exit ${res.code}): ${res.stderr.trim().slice(0, 300) || 'no output'}`, 'hashTool');
+    }
+    const decoded = new Map<string, string>();
+    for (const p of batch) decoded.set(Buffer.from(toNativePath(p), 'utf8').toString('base64'), p);
+    for (const line of res.stdout.split(/\r?\n/)) {
+      const [b64, hash, size] = line.split('\t');
+      if (!b64 || !hash) continue;
+      const p = decoded.get(b64.trim());
+      if (!p) continue;
+      if (hash === 'MISSING' || hash === 'ERROR') out.set(p, { size: -1 });
+      else out.set(p, { sha1: hash.trim().toUpperCase(), size: Number(size) });
+    }
+    onProgress?.(Math.min(paths.length, i + batch.length), paths.length);
+  }
+  return out;
+}
+
+const PROBE_PREFIX = '.mirror-probe-';
+
+/**
+ * Checks whether a remote Windows machine handles paths beyond the classic 260-character limit, by
+ * doing in a temporary folder of the root exactly what an upload does (create folders, write the
+ * partial file, set its time, rename it, hash it) at a path of more than 300 characters. The
+ * temporary folder is removed afterwards. Never throws for a refusal: returns the reason.
+ */
+export async function probeLongPaths(c: SftpConnection, rootPath: string, hashCommand: HashCommand, signal?: AbortSignal): Promise<{ ok: boolean; reason?: string }> {
+  const base = joinSftp(rootPath, `${PROBE_PREFIX}${randomUUID().slice(0, 8)}`);
+  const d1 = joinSftp(base, 'long-path-test-' + 'a'.repeat(125));
+  const d2 = joinSftp(d1, 'long-path-test-' + 'b'.repeat(125));
+  const file = joinSftp(d2, 'probe.txt');
+  const part = file + PART_SUFFIX;
+  const content = Buffer.from('Mirror long path test\n', 'utf8');
+  const created: string[] = [];
+  try {
+    try {
+      await c.mkdir(base);
+      created.push(base);
+    } catch (err) {
+      return { ok: false, reason: `could not create a test folder in the root (${message(err)})` };
+    }
+    if (signal?.aborted) throw new CancelledError();
+    try {
+      await c.mkdir(d1);
+      created.push(d1);
+      await c.mkdir(d2);
+      created.push(d2);
+      await c.writeFile(part, content);
+      await c.utimes(part, Math.floor(Date.now() / 1000));
+      await c.renameReplace(part, file);
+      const st = await c.stat(file);
+      if (!st || st.size !== content.length) return { ok: false, reason: 'the test file was not stored correctly' };
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      return { ok: false, reason: `the SSH server refused a path of ${toNativePath(file).length} characters (${message(err)})` };
+    }
+    if (hashCommand !== 'none') {
+      const expected = createHash('sha1').update(content).digest('hex').toUpperCase();
+      let longOk = false;
+      let toolWorks = true;
+      try {
+        longOk = (await hashRemotePaths(c, hashCommand, [file], signal)).get(file)?.sha1 === expected;
+        // Tell "cannot hash at a long path" from "cannot hash at all": the latter is reported on its
+        // own, and files are then compared by size only whatever the length of their path.
+        if (!longOk) toolWorks = Boolean((await hashRemotePaths(c, hashCommand, [joinSftp(rootPath, MARKER_NAME)], signal)).get(joinSftp(rootPath, MARKER_NAME))?.sha1);
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        toolWorks = false;
+      }
+      if (!longOk && toolWorks) return { ok: false, reason: 'the SSH server stores long paths, but the remote hash command cannot read them' };
+    }
+    return { ok: true };
+  } finally {
+    // Best-effort clean-up of everything created above, deepest first.
+    await c.unlink(part).catch(() => {});
+    await c.unlink(file).catch(() => {});
+    for (const d of created.reverse()) await c.rmdir(d).catch(() => {});
+  }
+}
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 function preconditionHolds(st: Stats, entry: RemoteEntry): boolean {
@@ -425,12 +526,32 @@ function preconditionHolds(st: Stats, entry: RemoteEntry): boolean {
 
 /* ------------------------------ scripts ------------------------------ */
 
+/**
+ * Reads base64-encoded native paths from stdin and prints "<base64>\t<SHA1>\t<size>" per file.
+ * Paths of 240 characters or more take a separate branch: the cmdlets of Windows PowerShell 5.1
+ * stop at 260 characters, while .NET accepts the extended form of the path ("\\?\D:\…", or
+ * "\\?\UNC\server\share\…"). Shorter paths keep using the cmdlets.
+ */
 const POWERSHELL_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
+$sha1 = [Security.Cryptography.SHA1]::Create()
 foreach ($line in $input) {
   $line = "$line".Trim()
   if (-not $line) { continue }
   $p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line))
+  if ($p.Length -ge 240) {
+    if ($p.StartsWith('\\\\?\\')) { $lp = $p } elseif ($p.StartsWith('\\\\')) { $lp = '\\\\?\\UNC\\' + $p.Substring(2) } else { $lp = '\\\\?\\' + $p }
+    try {
+      if (-not [IO.File]::Exists($lp)) { "$line\`tMISSING\`t0"; continue }
+      $fs = [IO.File]::OpenRead($lp)
+      try {
+        $hex = [BitConverter]::ToString($sha1.ComputeHash($fs)).Replace('-', '')
+        $len = $fs.Length
+      } finally { $fs.Dispose() }
+      "$line\`t$hex\`t$len"
+    } catch { "$line\`tERROR\`t0" }
+    continue
+  }
   $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
   if ($null -eq $item -or $item.PSIsContainer) { "$line\`tMISSING\`t0"; continue }
   $h = Get-FileHash -LiteralPath $p -Algorithm SHA1 -ErrorAction SilentlyContinue

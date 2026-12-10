@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
-import * as path from 'node:path';
 import type { DestinationBackend, RemoteRef, UploadReceipt } from './backend.js';
 import { CancelledError, describeError, isAbortError } from './graph/errors.js';
 import { type FileHashes, type HashCache, hashFile } from './hashing.js';
 import { baseName, parentOf } from './names.js';
 import { QuickXorHash } from './quickxorhash.js';
+import { sourcePathOf } from './scanner.js';
 import type { EngineOptions, Issue, LocalEntry, LocalInventory, PairRunResult, PairSpec, Plan, PlanOp, Progress, ProgressListener, RemoteInventory } from './types.js';
 
 export interface ExecutorContext {
@@ -242,7 +242,7 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
       );
       for (const r of receipts) {
         const v = verified.get(r.receipt.relPath);
-        const abs = path.join(ctx.local.rootPath, ...r.local.relPath.split('/'));
+        const abs = sourcePathOf(ctx.local.rootPath, r.local);
         if (!v || v.size !== r.local.size) {
           fail('verify.sizeMismatch', r.local.relPath, `verification failed: destination reports ${v?.size ?? 'no'} bytes, local file has ${r.local.size}`);
           copyFailures++;
@@ -364,7 +364,7 @@ async function uploadOne(
   onBytes: (delta: number) => void,
 ): Promise<{ receipt: UploadReceipt; local: LocalEntry; expected: FileHashes; stat: { size: number; mtimeMs: number; ino: number } }> {
   const { backend, options, signal } = ctx;
-  const abs = path.join(ctx.local.rootPath, ...local.relPath.split('/'));
+  const abs = sourcePathOf(ctx.local.rootPath, local);
 
   // Detect pre-upload local changes (size/mtime) relative to the inventory.
   const st = await fs.stat(abs);

@@ -85,6 +85,9 @@ export interface SftpTestResult {
   markerMatches?: boolean;
   hashToolOk?: boolean;
   hashToolMessage?: string;
+  /** Windows roots already set up: whether the remote machine accepts paths over 260 characters. */
+  longPathsOk?: boolean;
+  longPathsMessage?: string;
 }
 
 export interface PairConfig {

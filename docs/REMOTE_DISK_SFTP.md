@@ -140,9 +140,15 @@ Mirror → Settings → **Remote disk**:
 
 ## Limits specific to the remote disk
 
-- Windows file names: the same rules as OneDrive (`" * : < > ? / \ |`, reserved names, trailing dots
-  or spaces) and a full-path limit of 240 characters unless long paths are enabled on Windows
-  (`LongPathsEnabled` policy). Over-long paths are reported, not silently skipped.
+- Windows file names: the same rules as OneDrive. The characters `" * : < > ? \ |` are stored as
+  their full-width look-alikes (`＂ ＊ ： ＜ ＞ ？ ＼ ｜`), so the names on the disk differ slightly from
+  the ones on the Mac; reserved names and names with trailing dots or spaces are reported.
+- Paths over 260 characters: Windows refuses them unless the machine supports long paths. Mirror
+  keeps a limit of 240 characters by default and, when a source contains longer paths, tests the
+  machine by itself: it creates a temporary folder `.mirror-probe-…` in the root, stores and hashes a
+  file at a path of more than 300 characters, and removes the folder. If the test succeeds the limit
+  is lifted; if not, the over-long items are reported with the reason (see *Enabling long paths*
+  below). *Test connection* runs the same test on a root that is already set up and shows the result.
 - NTFS is case-insensitive: two Mac files differing only by case cannot both be mirrored (reported).
 - Modification times are kept with one-second precision; permissions, extended attributes and resource
   forks are not transferred (same as OneDrive, see `LIMITS.md`).
@@ -159,4 +165,20 @@ Mirror → Settings → **Remote disk**:
 | `host key … does not match` | The PC was reinstalled or replaced. Verify, then press *forget* next to the fingerprint and test again. |
 | `remote hashing failed` | `powershell` not on PATH for the SSH session or execution blocked. Run the test command from step 5. |
 | Pair skipped with `destination.markerMissing` | Disk not mounted, letter changed, or the marker was deleted. Fix the mount; if the marker is gone for good, *Set up root again* (adopts an existing marker or writes a new one — a new id requires confirming the warning again). |
-| Path too long errors | Enable long paths on Windows or shorten the root folder path. |
+| Path too long errors | The message says why the remote machine did not accept a longer path. Enable long paths on Windows (below), then press *Test connection*: it must report that long paths are supported. Shortening the root folder path also helps. |
+
+## Enabling long paths on the Windows machine
+
+Needed only when Mirror reports `path exceeds 240 characters at the destination` together with
+`the remote Windows machine did not accept a longer test path`. In an **administrator** PowerShell on
+the Windows PC:
+
+```powershell
+New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
+Restart-Service sshd
+```
+
+Then press *Test connection* in Mirror: the result must include "Long paths (over 260 characters) are
+supported". Nothing has to be changed on the Mac. If the reason given is that the SSH server stores
+long paths but the hash command cannot read them, update Windows PowerShell/.NET Framework (4.6.2 or
+later is required), or set *Remote hash command* to `None` to compare by size only.

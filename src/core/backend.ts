@@ -19,6 +19,13 @@ export interface DestinationInfo {
   /** Length (chars) of the destination path prefix, used for the path-length limit. */
   destinationPrefixLength: number;
   maxPathLength: number;
+  /**
+   * Present when `maxPathLength` is a conservative default that this destination may be able to
+   * exceed (Windows with long-path support). It checks the destination — this may write and remove a
+   * temporary test item in the root — and returns the limit to use, with a note explaining why when
+   * the limit could not be raised. The engine calls it only when the source contains longer paths.
+   */
+  extendPathLimit?(signal?: AbortSignal): Promise<{ maxPathLength: number; note?: string }>;
   /** Which content hash the destination exposes natively. */
   hashAlgorithm: 'quickXorHash' | 'sha1Hash' | 'none';
 }

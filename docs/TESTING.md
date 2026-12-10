@@ -37,6 +37,8 @@ Local folders are real temporary directories. These tests were executed during d
 | Cancellation | cancellation stops the run… |
 | Quota exhausted | quota exhaustion… |
 | Symlinks / invalid names / case collisions | `scanner.test.ts`, planner › protected paths, e2e symlink |
+| Forbidden characters stored under substituted names (stable across runs, updates, deletions); Office lock files skipped | `names.test.ts`, `scanner.test.ts`, `mirror.test.ts` › names the destination cannot store, `sftp.test.ts` |
+| Remote disk: paths over 260 characters (machine accepts them / refuses them / cannot hash them), test folder cleaned up, no test when not needed | `sftp.test.ts` › long paths |
 | Files outside destinations preserved | sentinels in first copy / delete; pair removal; two pairs |
 | Upload sessions, 320 KiB fragments, resume | large files |
 | QuickXorHash correctness | `quickxorhash.test.ts` (59 published vectors + streaming) |
@@ -47,7 +49,9 @@ Local folders are real temporary directories. These tests were executed during d
 What the simulation cannot prove: OneDrive's exact validation messages, server-side name
 normalization, latency/throttling behaviour, hash availability; and, for the remote disk, the real
 Windows OpenSSH behaviour (posix-rename support, PowerShell on the SSH session PATH, NTFS timestamps,
-Tailscale throughput). That is what the real tests are for.
+Tailscale throughput, whether the SSH server and Windows PowerShell accept paths over 260 characters —
+the simulated server only emulates a machine that accepts or refuses them). That is what the real
+tests are for; for long paths, *Test connection* reports what the real machine does.
 
 ## 2. Real test on OneDrive (manual, `npm run test:real`)
 

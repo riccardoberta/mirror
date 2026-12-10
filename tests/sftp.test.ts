@@ -6,7 +6,7 @@ import * as fsSync from 'node:fs';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { SftpBackend, type SftpTarget, writeMarker } from '../src/core/backends/sftp.js';
+import { SftpBackend, type SftpTarget, probeLongPaths, writeMarker } from '../src/core/backends/sftp.js';
 import { SftpConnection, toNativePath, toSftpPath } from '../src/core/backends/sftpConnection.js';
 import { HashCache } from '../src/core/hashing.js';
 import { runMirror } from '../src/core/mirror.js';
@@ -341,5 +341,112 @@ describe('SFTP safety boundaries', () => {
     const res = await run([pair], {}, {}, ac.signal);
     expect(res.outcome).toBe('cancelled');
     expect(server.tree(dest('Docs'))['old.txt']).toBe('o');
+  });
+});
+
+describe('long paths and forbidden characters (simulated Windows OpenSSH)', () => {
+  // Destination path "D:\\Backup\\Mirror\\Docs\\<120>\\<120>\\report.txt": 274 characters, over the classic limit of 260.
+  const LONG_DIR = `${'x'.repeat(120)}/${'y'.repeat(120)}`;
+  const longTree = () => makeTempDir({ 'a.txt': 'A', [`${LONG_DIR}/report.txt`]: 'long', [`${LONG_DIR}/short.txt`]: 's' });
+  const probeFolders = () => server.ops.filter((o) => o.op === 'MKDIR' && /\.mirror-probe-/.test(o.path)).length;
+  const probeLeftovers = () => fsSync.readdirSync(server.local(ROOT_SFTP)).filter((n) => n.startsWith('.mirror-probe-'));
+
+  it('mirrors paths over 260 characters when the remote machine accepts them, verifying their hash', async () => {
+    const src = await longTree();
+    const pair = await pairFor(src, 'Docs');
+    const res = await run([pair]);
+    expect(res.outcome, JSON.stringify(res.pairs[0]?.issues)).toBe('completed');
+    expect(res.pairs[0]?.counters).toMatchObject({ filesUploaded: 3, failed: 0 });
+    expect(toNativePath(`${dest('Docs')}/${LONG_DIR}/report.txt`).length).toBeGreaterThan(260);
+    expect(server.tree(dest('Docs'))).toMatchObject({ 'a.txt': 'A', [`${LONG_DIR}/report.txt`]: 'long', [`${LONG_DIR}/short.txt`]: 's' });
+    const manifest = JSON.parse(await fs.readFile(server.local(`${dest('Docs')}/.mirror-manifest.json`), 'utf8'));
+    expect(manifest.files[`${LONG_DIR}/report.txt`].sha1).toMatch(/^[0-9A-F]{40}$/);
+    // The test folder used to check the machine is gone, and nothing else in the root was touched.
+    expect(probeFolders()).toBeGreaterThan(0);
+    expect(probeLeftovers()).toEqual([]);
+    sentinelsIntact();
+
+    // Second run: everything is recognised as unchanged, and the machine is not checked again.
+    const before = probeFolders();
+    const again = await run([pair]);
+    expect(again.outcome).toBe('completed');
+    expect(again.pairs[0]?.counters).toMatchObject({ filesUploaded: 0, unchanged: 3 });
+    expect(probeFolders()).toBe(before);
+  });
+
+  it('does not test the remote machine when no path needs it', async () => {
+    const src = await makeTempDir({ 'a.txt': 'A', 'docs/b.txt': 'BB' });
+    const res = await run([await pairFor(src, 'Docs')]);
+    expect(res.outcome).toBe('completed');
+    expect(probeFolders()).toBe(0);
+  });
+
+  it('a machine that refuses long paths: those items are reported with the reason, the rest is mirrored', async () => {
+    server.maxPath = 260;
+    const src = await longTree();
+    const pair = await pairFor(src, 'Docs');
+    const res = await run([pair]);
+    expect(res.outcome).toBe('incomplete');
+    const tooLong = res.pairs[0]!.issues.filter((i) => i.code === 'local.pathTooLong');
+    // The second folder level is the first item over the limit; nothing below it is attempted.
+    expect(tooLong.map((i) => i.relPath)).toEqual([LONG_DIR]);
+    expect(tooLong[0]?.message).toMatch(/path exceeds 240 characters at the destination/);
+    expect(tooLong[0]?.message).toMatch(/did not accept a longer test path.*Enable long paths/);
+    expect(server.tree(dest('Docs'))).toEqual({ 'a.txt': 'A', ['x'.repeat(120)]: null });
+    expect(probeLeftovers()).toEqual([]);
+    sentinelsIntact();
+
+    // Once long paths are enabled on the machine, the next run mirrors the missing items.
+    server.maxPath = undefined;
+    const fixed = await run([pair]);
+    expect(fixed.outcome, JSON.stringify(fixed.pairs[0]?.issues)).toBe('completed');
+    expect(server.tree(dest('Docs'))).toMatchObject({ [`${LONG_DIR}/report.txt`]: 'long' });
+  });
+
+  it('a machine that stores long paths but cannot hash them keeps the classic limit', async () => {
+    server.hashMaxPath = 260;
+    const src = await longTree();
+    const res = await run([await pairFor(src, 'Docs')]);
+    expect(res.outcome).toBe('incomplete');
+    expect(res.pairs[0]!.issues.find((i) => i.code === 'local.pathTooLong')?.message).toMatch(/hash command cannot read them/);
+    expect(server.tree(dest('Docs'))).toEqual({ 'a.txt': 'A', ['x'.repeat(120)]: null });
+    expect(probeLeftovers()).toEqual([]);
+  });
+
+  it('probeLongPaths reports support, cleans up after itself and never throws for a refusal', async () => {
+    const c = await SftpConnection.connect({ host: '127.0.0.1', port: server.port, username: 'tester', privateKey: server.clientPrivateKey });
+    try {
+      expect(await probeLongPaths(c, ROOT_SFTP, 'powershell')).toEqual({ ok: true });
+      server.maxPath = 260;
+      const refused = await probeLongPaths(c, ROOT_SFTP, 'powershell');
+      expect(refused.ok).toBe(false);
+      expect(refused.reason).toMatch(/SSH server refused a path of \d+ characters/);
+      server.maxPath = undefined;
+      // A hash command that does not work at all is a separate problem: storage of long paths is fine.
+      server.hashToolBroken = true;
+      expect(await probeLongPaths(c, ROOT_SFTP, 'powershell')).toEqual({ ok: true });
+      expect(probeLeftovers()).toEqual([]);
+    } finally {
+      await c.close();
+    }
+  });
+
+  it('stores names with forbidden characters under substituted names and recognises them on the next run', async () => {
+    const src = await makeTempDir({ 'Gestione Domande | Servizi Online.webloc': 'link', 'Docs [2018]/LETTERE PER L?ESTRAZIONE.pdf': 'pdf', 'Tesi/~$missione.doc': 'lock', 'Tesi/missione.doc': 'doc' });
+    const pair = await pairFor(src, 'Docs');
+    const res = await run([pair]);
+    expect(res.outcome, JSON.stringify(res.pairs[0]?.issues)).toBe('completed');
+    expect(server.tree(dest('Docs'))).toEqual({
+      'Docs [2018]': null,
+      'Docs [2018]/LETTERE PER L？ESTRAZIONE.pdf': 'pdf',
+      'Gestione Domande ｜ Servizi Online.webloc': 'link',
+      Tesi: null,
+      'Tesi/missione.doc': 'doc',
+    });
+    const before = writes();
+    const again = await run([pair]);
+    expect(again.outcome).toBe('completed');
+    expect(again.pairs[0]?.counters).toMatchObject({ filesUploaded: 0, filesDeleted: 0, unchanged: 3 });
+    expect(writes()).toBe(before);
   });
 });

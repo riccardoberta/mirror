@@ -2,7 +2,7 @@ import { promises as fs, type Dirent } from 'node:fs';
 import * as path from 'node:path';
 import type { EngineOptions, LocalEntry, LocalInventory, LocalProblem } from './types.js';
 import { RESERVED_NAMES } from './backend.js';
-import { collisionKey, joinRel, validateOneDriveName } from './names.js';
+import { collisionKey, isOfficeLockFile, joinRel, toDestinationName, validateOneDriveName } from './names.js';
 
 export class ScanError extends Error {
   constructor(
@@ -18,7 +18,7 @@ export class ScanError extends Error {
 export interface ScanOptions {
   excludeNames: Set<string>;
   excludePrefixes: string[];
-  /** Length of the destination path prefix on OneDrive (e.g. "/Mirror/Documents"), to enforce maxPathLength. */
+  /** Length of the destination path prefix (e.g. "/Mirror/Documents" or "D:\Backup\Documents"), to enforce maxPathLength. */
   destinationPrefixLength: number;
   maxPathLength: number;
   signal?: AbortSignal;
@@ -42,6 +42,9 @@ export function scanOptionsFrom(opts: EngineOptions, destinationPrefixLength: nu
  * caller must abort the pair. A partial listing must never be mistaken for "the files are gone".
  * Problems with individual items (symlinks, invalid names, …) do not abort the scan but are
  * returned so that the planner can protect the corresponding remote paths and report them.
+ *
+ * Entries are keyed by their path at the destination: characters the destination cannot store
+ * (`" * : < > ? \ |`) are substituted by look-alikes, and `sourceRelPath` keeps the path on disk.
  */
 export async function scanLocal(rootPath: string, options: ScanOptions): Promise<LocalInventory> {
   const { signal } = options;
@@ -77,7 +80,8 @@ export async function scanLocal(rootPath: string, options: ScanOptions): Promise
   let filesSeen = 0;
   let dirsSeen = 0;
 
-  const walk = async (dirAbs: string, dirRel: string): Promise<void> => {
+  // dirRel: path at the destination (substituted names); dirSrcRel: path on disk.
+  const walk = async (dirAbs: string, dirRel: string, dirSrcRel: string): Promise<void> => {
     if (signal?.aborted) throw new ScanError('Scan cancelled', 'cancelled');
     let dirents: Dirent[];
     try {
@@ -88,20 +92,27 @@ export async function scanLocal(rootPath: string, options: ScanOptions): Promise
       throw new ScanError(`Cannot list folder "${dirRel || '.'}": ${code ?? String(err)}`, kind, dirRel);
     }
 
-    const keys = new Map<string, string>(); // collisionKey -> first name
-    const collided = new Set<string>();
+    const keys = new Map<string, string>(); // collisionKey of the destination name -> first name on disk
+    const collided = new Set<string>(); // names on disk
 
     for (const d of dirents) {
       const name = d.name;
-      const rel = joinRel(dirRel, name);
+      const srcRel = joinRel(dirSrcRel, name);
 
-      if (RESERVED_NAMES.has(name) || options.excludeNames.has(name) || options.excludePrefixes.some((p) => name.startsWith(p))) {
-        inventory.excluded.push(rel);
+      // Office lock files ("~$report.docx") are temporary and belong to the application that has
+      // the document open: always skipped, like the configured exclusions.
+      if (RESERVED_NAMES.has(name) || options.excludeNames.has(name) || options.excludePrefixes.some((p) => name.startsWith(p)) || (isOfficeLockFile(name) && d.isFile())) {
+        inventory.excluded.push(srcRel);
         continue;
       }
 
-      // Sibling collision detection (case / Unicode normalization).
-      const key = collisionKey(name);
+      const destName = toDestinationName(name);
+      const rel = joinRel(dirRel, destName);
+      // Where the item is on disk, when that differs from where it goes at the destination.
+      const src = srcRel === rel ? {} : { sourceRelPath: srcRel };
+
+      // Sibling collision detection (case / Unicode normalization / substituted characters).
+      const key = collisionKey(destName);
       const first = keys.get(key);
       if (first !== undefined) {
         collided.add(first);
@@ -114,43 +125,43 @@ export async function scanLocal(rootPath: string, options: ScanOptions): Promise
       try {
         st = await fs.lstat(path.join(dirAbs, name));
       } catch (err) {
-        inventory.problems.push({ kind: 'unreadable', relPath: rel, detail: `lstat failed: ${(err as NodeJS.ErrnoException).code ?? String(err)}` });
+        inventory.problems.push({ kind: 'unreadable', relPath: rel, ...src, detail: `lstat failed: ${(err as NodeJS.ErrnoException).code ?? String(err)}` });
         continue;
       }
 
       if (st.isSymbolicLink()) {
-        inventory.problems.push({ kind: 'symlink', relPath: rel, detail: 'symbolic links are not followed and not mirrored' });
+        inventory.problems.push({ kind: 'symlink', relPath: rel, ...src, detail: 'symbolic links are not followed and not mirrored' });
         continue;
       }
       if (!st.isFile() && !st.isDirectory()) {
-        inventory.problems.push({ kind: 'special', relPath: rel, detail: 'not a regular file or folder' });
+        inventory.problems.push({ kind: 'special', relPath: rel, ...src, detail: 'not a regular file or folder' });
         continue;
       }
 
       if (st.isFile() && /^\..+\.icloud$/.test(name)) {
-        inventory.problems.push({ kind: 'cloudPlaceholder', relPath: rel, detail: 'cloud-only placeholder; download the file locally first' });
+        inventory.problems.push({ kind: 'cloudPlaceholder', relPath: rel, ...src, detail: 'cloud-only placeholder; download the file locally first' });
         continue;
       }
 
-      const v = name.endsWith('.mirror-part') ? { ok: false, reason: 'suffix ".mirror-part" is reserved by Mirror' } : validateOneDriveName(name);
+      const v = name.endsWith('.mirror-part') ? { ok: false, reason: 'suffix ".mirror-part" is reserved by Mirror' } : validateOneDriveName(destName);
       if (!v.ok) {
-        inventory.problems.push({ kind: 'invalidName', relPath: rel, detail: v.reason ?? 'invalid name' });
+        inventory.problems.push({ kind: 'invalidName', relPath: rel, ...src, detail: v.reason ?? 'invalid name' });
         // A folder with an invalid name cannot exist remotely; do not descend.
         continue;
       }
 
       if (options.destinationPrefixLength + 1 + rel.length > options.maxPathLength) {
-        inventory.problems.push({ kind: 'pathTooLong', relPath: rel, detail: `path exceeds ${options.maxPathLength} characters on OneDrive` });
+        inventory.problems.push({ kind: 'pathTooLong', relPath: rel, ...src, detail: `path exceeds ${options.maxPathLength} characters at the destination` });
         continue;
       }
 
       if (st.isDirectory()) {
         dirsSeen++;
-        inventory.entries.set(rel, { relPath: rel, name, kind: 'dir', size: 0, mtimeMs: st.mtimeMs, ino: st.ino });
-        await walk(path.join(dirAbs, name), rel);
+        inventory.entries.set(rel, { relPath: rel, ...src, name: destName, kind: 'dir', size: 0, mtimeMs: st.mtimeMs, ino: st.ino });
+        await walk(path.join(dirAbs, name), rel, srcRel);
       } else {
         filesSeen++;
-        const entry: LocalEntry = { relPath: rel, name, kind: 'file', size: st.size, mtimeMs: st.mtimeMs, ino: st.ino };
+        const entry: LocalEntry = { relPath: rel, ...src, name: destName, kind: 'file', size: st.size, mtimeMs: st.mtimeMs, ino: st.ino };
         if (st.size > 0 && st.blocks === 0) entry.possiblyDataless = true;
         inventory.entries.set(rel, entry);
       }
@@ -158,11 +169,13 @@ export async function scanLocal(rootPath: string, options: ScanOptions): Promise
     }
 
     for (const name of collided) {
-      const rel = joinRel(dirRel, name);
+      const rel = joinRel(dirRel, toDestinationName(name));
+      const srcRel = joinRel(dirSrcRel, name);
       const problem: LocalProblem = {
         kind: 'caseCollision',
         relPath: rel,
-        detail: 'another item in the same folder has the same name ignoring case/normalization; OneDrive cannot store both',
+        ...(srcRel === rel ? {} : { sourceRelPath: srcRel }),
+        detail: 'another item in the same folder gets the same name at the destination (names that differ only by case, Unicode normalization or substituted characters); the destination cannot store both',
       };
       inventory.problems.push(problem);
       // Remove the colliding entries (and their descendants) from the mirrorable set.
@@ -172,7 +185,12 @@ export async function scanLocal(rootPath: string, options: ScanOptions): Promise
     }
   };
 
-  await walk(rootPath, '');
+  await walk(rootPath, '', '');
   options.onProgress?.(filesSeen, dirsSeen);
   return inventory;
+}
+
+/** Absolute path on disk of a scanned item (its destination path may differ: see LocalEntry.sourceRelPath). */
+export function sourcePathOf(rootPath: string, item: { relPath: string; sourceRelPath?: string }): string {
+  return path.join(rootPath, ...(item.sourceRelPath ?? item.relPath).split('/'));
 }

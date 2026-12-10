@@ -194,11 +194,18 @@ list with the exact behaviour is in [`docs/LIMITS.md`](docs/LIMITS.md).
   folders with their inner files.
 - **Symbolic links** are not followed and not uploaded (so links pointing outside the source are never
   traversed); their remote path is protected.
-- **Names not allowed on OneDrive** (`" * : < > ? / \ |`, control characters, leading/trailing spaces,
-  trailing period, reserved names such as `CON`, `.lock`, `desktop.ini`, `~$…`, `_vti_`, names over 255
-  characters, full paths over 400 characters) are reported; the item is not mirrored.
-- **Case / normalization collisions** (`Report.pdf` and `report.pdf` in the same folder) cannot exist
-  on OneDrive: both items are left out and reported.
+- **Characters not allowed on OneDrive and Windows** (`" * : < > ? \ |`) are stored at the destination
+  as their full-width look-alikes (`＂ ＊ ： ＜ ＞ ？ ＼ ｜`): `Notes | 2024?.txt` on the Mac becomes
+  `Notes ｜ 2024？.txt` at the destination. The file on the Mac is never renamed.
+- **Office lock files** (`~$report.docx`, left by Word/Excel/PowerPoint while a document is open) are
+  always skipped, like the excluded names.
+- **Other names the destination cannot store** (control characters, leading/trailing spaces, trailing
+  period, reserved names such as `CON`, `.lock`, `desktop.ini`, `_vti_`, names over 255 characters,
+  over-long full paths) are reported; the item is not mirrored. The full-path limit is 400 characters on
+  OneDrive; on a Windows remote disk it is 240 unless the machine accepts long paths, which Mirror
+  checks by itself (see `docs/REMOTE_DISK_SFTP.md`).
+- **Name collisions** (`Report.pdf` and `report.pdf` in the same folder, or two names that become equal
+  after the substitution above) cannot exist at the destination: both items are left out and reported.
 - **Cloud-only placeholders** (iCloud `.name.icloud`) are reported; download the file first.
 - **Not preserved**: extended attributes (Finder tags, comments, quarantine), resource forks, POSIX
   permissions/ownership/flags, ACLs, original timestamps, hard-link identity, bundle semantics.

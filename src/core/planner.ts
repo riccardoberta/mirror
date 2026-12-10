@@ -108,8 +108,8 @@ export function buildPlan(input: PlannerInput): PlannerOutput {
     issues.push({
       severity: 'error',
       code: `local.${p.kind}`,
-      relPath: p.relPath,
-      message: `${p.detail} — not mirrored; any OneDrive item at this path is left untouched`,
+      relPath: p.sourceRelPath ?? p.relPath,
+      message: `${p.detail} — not mirrored; any item at this path at the destination is left untouched`,
     });
   }
   const isProtected = (key: string): boolean => protectedKeys.has(key) || protectedPrefixes.some((pre) => key.startsWith(pre));
@@ -139,7 +139,7 @@ export function buildPlan(input: PlannerInput): PlannerOutput {
         severity: 'warning',
         code: 'name.caseDiffers',
         relPath: e.relPath,
-        message: `OneDrive item is named "${r.name}"; names differ only by case/normalization and are treated as the same item`,
+        message: `the destination item is named "${r.name}"; names differ only by case/normalization and are treated as the same item`,
       });
     }
     if (e.kind === 'dir') {
@@ -169,7 +169,7 @@ export function buildPlan(input: PlannerInput): PlannerOutput {
       stats.uploadsChanged++;
       stats.bytesToUpload += e.size;
       if (verdict === 'unverifiable') {
-        issues.push({ severity: 'warning', code: 'remote.noHash', relPath: e.relPath, message: 'OneDrive did not report a content hash; file re-uploaded to be safe' });
+        issues.push({ severity: 'warning', code: 'remote.noHash', relPath: e.relPath, message: 'the destination did not report a content hash; file re-uploaded to be safe' });
       }
     }
   }
@@ -233,7 +233,7 @@ export function buildPlan(input: PlannerInput): PlannerOutput {
     if (movedRemoteIds.has(r.id)) continue;
     const key = pathKey(r.relPath);
     if (isProtected(key)) {
-      issues.push({ severity: 'warning', code: 'remote.protected', relPath: r.relPath, message: 'kept on OneDrive because a local item at this path could not be mirrored' });
+      issues.push({ severity: 'warning', code: 'remote.protected', relPath: r.relPath, message: 'kept at the destination because a local item at this path could not be mirrored' });
       continue;
     }
     // Children of a remote-only folder are remote-only too; we delete files first, then folders bottom-up.
