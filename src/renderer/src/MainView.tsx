@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { AppState, PairConfig, Progress } from '@shared/ipc';
 import { AddFolderButton } from './AddFolderButton';
 import { Banner, Dot } from './common';
@@ -19,6 +19,27 @@ export function MainView({ state, progress, isMac, onError }: Props) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [ackChecked, setAckChecked] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  // The window is as tall as this view; when the screen is not tall enough, the folder list scrolls.
+  const contentRef = useRef<HTMLDivElement>(null);
+  const fitted = useRef(0);
+  useLayoutEffect(() => {
+    const fit = (): void => {
+      const content = contentRef.current;
+      const last = content?.lastElementChild as HTMLElement | null | undefined;
+      if (!content || !last) return;
+      const list = content.querySelector('.pair-list');
+      const clipped = list ? list.scrollHeight - list.clientHeight : 0; // rows of the list that do not fit now
+      const height = last.offsetTop + last.offsetHeight + parseFloat(getComputedStyle(content).paddingBottom) + clipped;
+      if (height === fitted.current) return;
+      fitted.current = height;
+      void window.mirror.fitWindow(height);
+    };
+    fit();
+    // A different width wraps the texts differently.
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [state]);
 
   const enabledPairs = state.pairs.filter((p) => p.enabled);
   const runnable = enabledPairs.every((p) => (p.target === 'onedrive' ? state.oneDriveReady : state.sftpReady));
@@ -70,7 +91,7 @@ export function MainView({ state, progress, isMac, onError }: Props) {
         </div>
       </div>
 
-      <div className="content">
+      <div className="content" ref={contentRef}>
         {/* Destinations */}
         <div className="card">
           {(state.account || usesOneDrive) && (
@@ -133,7 +154,7 @@ export function MainView({ state, progress, isMac, onError }: Props) {
         )}
 
         {/* Pairs */}
-        <div className="card">
+        <div className="card folders">
           <div className="section row between">
             <h2 style={{ margin: 0 }}>Folders</h2>
             <AddFolderButton state={state} disabled={state.running || busy} onDone={(ws) => ws.forEach((w) => onError(w))} onError={onError} />

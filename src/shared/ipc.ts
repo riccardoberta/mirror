@@ -170,6 +170,8 @@ export interface MirrorApi {
   cancelClone(): Promise<void>;
   openLogFolder(): Promise<void>;
   openExternal(url: string): Promise<void>;
+  /** Asks for a window as tall as the content of the main view (in CSS pixels), within the limits of the screen. */
+  fitWindow(contentHeight: number): Promise<void>;
   onStateChanged(cb: (state: AppState) => void): () => void;
   onProgress(cb: (p: Progress) => void): () => void;
 }
@@ -192,6 +194,7 @@ export const IPC = {
   cancelClone: 'mirror:cancelClone',
   openLogFolder: 'mirror:openLogFolder',
   openExternal: 'mirror:openExternal',
+  fitWindow: 'mirror:fitWindow',
   stateChanged: 'mirror:stateChanged',
   progress: 'mirror:progress',
 } as const;

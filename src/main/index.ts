@@ -1,9 +1,10 @@
 import { existsSync, promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { BrowserWindow, app, dialog, ipcMain, nativeTheme, shell } from 'electron';
+import { BrowserWindow, app, dialog, ipcMain, nativeTheme, screen, shell } from 'electron';
 import { GraphClient } from '../core/graph/client.js';
 import { describeError } from '../core/graph/errors.js';
 import type { Progress } from '../core/types.js';
+import { MIN_WINDOW_HEIGHT, fitWindowHeight } from '../shared/windowFit.js';
 import { IPC, type AddFoldersResult, type AppState, type AppSettings, type PairConfig, type RootCandidate, type SftpSettingsPatch, type SftpTestResult, type TargetKind } from '../shared/ipc.js';
 import { AuthService, describeSecureStorage, normalizeTenant } from './auth.js';
 import { ConfigStore, DEFAULT_SFTP, type PersistedSftp, needsAcknowledgement, oneDriveReady, pairLabel, pairsToRun, sftpDestinationId, sftpReady } from './config.js';
@@ -406,6 +407,26 @@ function registerIpc(): void {
   ipcMain.handle(IPC.openExternal, async (_e, url: string) => {
     if (/^https:\/\//.test(url)) await shell.openExternal(url);
   });
+
+  // The main view reports the height of its content whenever it changes (a folder added or removed,
+  // the warning shown, …): the window follows, up to the height of the screen.
+  ipcMain.handle(IPC.fitWindow, async (_e, contentHeight: number) => {
+    if (!win || win.isDestroyed() || typeof contentHeight !== 'number') return;
+    try {
+      if (win.isFullScreen() || win.isMaximized()) return;
+      const bounds = win.getBounds();
+      const area = screen.getDisplayMatching(bounds).workArea;
+      const frame = bounds.height - win.getContentSize()[1]!; // title bar drawn by the system, if any
+      const height = fitWindowHeight(contentHeight + frame, area.height);
+      if (height !== bounds.height) {
+        // Grows downwards; moves up only as much as needed to stay on the screen.
+        const y = Math.max(area.y, Math.min(bounds.y, area.y + area.height - height));
+        win.setBounds({ x: bounds.x, y, width: bounds.width, height }, win.isVisible());
+      }
+    } finally {
+      showWindow();
+    }
+  });
 }
 
 function newPairId(): string {
@@ -428,6 +449,10 @@ function devIconPath(): string | undefined {
   return existsSync(p) ? p : undefined;
 }
 
+function showWindow(): void {
+  if (win && !win.isDestroyed() && !win.isVisible()) win.show();
+}
+
 function createWindow(): void {
   const icon = devIconPath();
   if (icon && process.platform === 'darwin') app.dock?.setIcon(icon);
@@ -436,7 +461,7 @@ function createWindow(): void {
     width: 860,
     height: 680,
     minWidth: 700,
-    minHeight: 540,
+    minHeight: MIN_WINDOW_HEIGHT,
     title: 'Mirror',
     show: false,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
@@ -449,7 +474,9 @@ function createWindow(): void {
       sandbox: false,
     },
   });
-  win.once('ready-to-show', () => win?.show());
+  // Shown once the main view has asked for its size (see IPC.fitWindow), so that the window does not
+  // appear and then jump; the other views never ask, hence the short wait.
+  win.once('ready-to-show', () => setTimeout(showWindow, 350));
   win.on('closed', () => {
     win = undefined;
   });

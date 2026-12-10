@@ -137,6 +137,9 @@ The main screen shows:
   run) and of the **last completed** run of all the enabled folders;
 - **Details** (every issue of the last run with the affected path) and **Settings** (gear icon).
 
+The window is as tall as its content: it grows and shrinks with the number of folders. When the screen
+is not tall enough for all of them, the folder list scrolls and everything else stays in view.
+
 Only one run can be active at a time. Cancelling, quitting or relaunching never resumes a run: the next
 one starts only when you press Clone again. Retries and resumed uploads happen only inside a run you
 started.

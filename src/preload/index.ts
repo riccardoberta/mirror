@@ -19,6 +19,7 @@ const api: MirrorApi = {
   cancelClone: () => ipcRenderer.invoke(IPC.cancelClone),
   openLogFolder: () => ipcRenderer.invoke(IPC.openLogFolder),
   openExternal: (url) => ipcRenderer.invoke(IPC.openExternal, url),
+  fitWindow: (contentHeight) => ipcRenderer.invoke(IPC.fitWindow, contentHeight),
   onStateChanged: (cb) => {
     const handler = (_e: unknown, state: AppState): void => cb(state);
     ipcRenderer.on(IPC.stateChanged, handler);

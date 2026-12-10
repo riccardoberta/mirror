@@ -17,7 +17,7 @@ interface Props {
 export function PairList({ pairs, disabled, cloneBlocked, onClone, onError }: Props) {
   if (pairs.length === 0) return <div className="empty">No folders yet. Add a folder from this Mac to mirror it.</div>;
   return (
-    <div>
+    <div className="pair-list">
       {pairs.map((p) => (
         <PairRow key={p.id} pair={p} disabled={disabled} cloneBlocked={cloneBlocked(p)} onClone={() => onClone(p)} onError={onError} />
       ))}
