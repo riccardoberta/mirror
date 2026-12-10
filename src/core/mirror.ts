@@ -110,6 +110,7 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
     // ---- 2. Local inventory (strict).
     emit('scanningLocal', 'Scanning local folder');
     let maxPathLength = info.maxPathLength;
+    const pathLimitIssues: Issue[] = [];
     const scan = (withProgress: boolean): Promise<LocalInventory> => {
       const scanOpts = scanOptionsFrom({ ...options, maxPathLength }, info.destinationPrefixLength, signal);
       if (withProgress) scanOpts.onProgress = (files, dirs) => emit('scanningLocal', `Scanning local folder (${files} files, ${dirs} folders)`);
@@ -129,8 +130,14 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
           emit('scanningLocal', 'Scanning local folder');
           local = await scan(true);
         } else if (extended.note) {
+          // Said once for the pair, not on each of the items it concerns.
           log(`[${pair.label} → ${backend.label}] path limit stays at ${maxPathLength} characters: ${extended.note}`);
-          for (const p of local.problems) if (p.kind === 'pathTooLong') p.detail += ` (${extended.note})`;
+          const count = local.problems.filter((p) => p.kind === 'pathTooLong').length;
+          pathLimitIssues.push({
+            severity: 'warning',
+            code: 'destination.pathLimit',
+            message: `${count} item(s) have a path longer than ${maxPathLength} characters at the destination and were not mirrored: ${extended.note}`,
+          });
         }
       }
     } catch (err) {
@@ -211,7 +218,7 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
       onProgress: input.onProgress,
       progressBase: base,
       rescan: () => scan(false),
-      initialIssues: planned.issues,
+      initialIssues: [...pathLimitIssues, ...planned.issues],
       startedAt,
       log,
     });

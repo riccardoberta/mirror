@@ -390,8 +390,14 @@ describe('long paths and forbidden characters (simulated Windows OpenSSH)', () =
     const tooLong = res.pairs[0]!.issues.filter((i) => i.code === 'local.pathTooLong');
     // The second folder level is the first item over the limit; nothing below it is attempted.
     expect(tooLong.map((i) => i.relPath)).toEqual([LONG_DIR]);
-    expect(tooLong[0]?.message).toMatch(/path exceeds 240 characters at the destination/);
-    expect(tooLong[0]?.message).toMatch(/did not accept a longer test path.*Enable long paths/);
+    expect(tooLong[0]?.message).toBe('path exceeds 240 characters at the destination — not mirrored; any item at this path at the destination is left untouched');
+    // The reason is given once for the pair, in the server's own words and without the test path.
+    const why = res.pairs[0]!.issues.filter((i) => i.code === 'destination.pathLimit');
+    expect(why.map((i) => i.message)).toEqual([
+      '1 item(s) have a path longer than 240 characters at the destination and were not mirrored: the remote Windows machine did not accept a longer test path: ' +
+        'the SSH server refused a path of 331 characters ("The filename or extension is too long"). Enable long paths on it (see docs/REMOTE_DISK_SFTP.md)',
+    ]);
+    expect(res.pairs[0]!.issues[0]?.code).toBe('destination.pathLimit');
     expect(server.tree(dest('Docs'))).toEqual({ 'a.txt': 'A', ['x'.repeat(120)]: null });
     expect(probeLeftovers()).toEqual([]);
     sentinelsIntact();
@@ -408,7 +414,8 @@ describe('long paths and forbidden characters (simulated Windows OpenSSH)', () =
     const src = await longTree();
     const res = await run([await pairFor(src, 'Docs')]);
     expect(res.outcome).toBe('incomplete');
-    expect(res.pairs[0]!.issues.find((i) => i.code === 'local.pathTooLong')?.message).toMatch(/hash command cannot read them/);
+    expect(res.pairs[0]!.issues.find((i) => i.code === 'destination.pathLimit')?.message).toMatch(/hash command cannot read them/);
+    expect(res.pairs[0]!.issues.find((i) => i.code === 'local.pathTooLong')?.message).not.toMatch(/hash command/);
     expect(server.tree(dest('Docs'))).toEqual({ 'a.txt': 'A', ['x'.repeat(120)]: null });
     expect(probeLeftovers()).toEqual([]);
   });
@@ -420,7 +427,7 @@ describe('long paths and forbidden characters (simulated Windows OpenSSH)', () =
       server.maxPath = 260;
       const refused = await probeLongPaths(c, ROOT_SFTP, 'powershell');
       expect(refused.ok).toBe(false);
-      expect(refused.reason).toMatch(/SSH server refused a path of \d+ characters/);
+      expect(refused.reason).toMatch(/^the SSH server refused a path of \d+ characters \("The filename or extension is too long"\)$/);
       server.maxPath = undefined;
       // A hash command that does not work at all is a separate problem: storage of long paths is fine.
       server.hashToolBroken = true;

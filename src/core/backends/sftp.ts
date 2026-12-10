@@ -471,7 +471,7 @@ export async function probeLongPaths(c: SftpConnection, rootPath: string, hashCo
       await c.mkdir(base);
       created.push(base);
     } catch (err) {
-      return { ok: false, reason: `could not create a test folder in the root (${message(err)})` };
+      return { ok: false, reason: `could not create a test folder in the root ("${message(err)}")` };
     }
     if (signal?.aborted) throw new CancelledError();
     try {
@@ -486,7 +486,7 @@ export async function probeLongPaths(c: SftpConnection, rootPath: string, hashCo
       if (!st || st.size !== content.length) return { ok: false, reason: 'the test file was not stored correctly' };
     } catch (err) {
       if (isAbortError(err)) throw err;
-      return { ok: false, reason: `the SSH server refused a path of ${toNativePath(file).length} characters (${message(err)})` };
+      return { ok: false, reason: `the SSH server refused a path of ${toNativePath(file).length} characters ("${message(err)}")` };
     }
     if (hashCommand !== 'none') {
       const expected = createHash('sha1').update(content).digest('hex').toUpperCase();
@@ -512,7 +512,9 @@ export async function probeLongPaths(c: SftpConnection, rootPath: string, hashCo
   }
 }
 
+/** The server's own words for a failure, without the operation and path that SftpError prepends. */
 function message(err: unknown): string {
+  if (err instanceof SftpError && err.cause instanceof Error) return err.cause.message;
   return err instanceof Error ? err.message : String(err);
 }
 
