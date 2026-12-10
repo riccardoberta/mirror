@@ -7,21 +7,33 @@ import { formatDate, outcomeLabel, outcomeTone } from './format';
 interface Props {
   pairs: PairConfig[];
   disabled: boolean;
+  /** Why this folder cannot be cloned on its own right now; undefined when it can. */
+  cloneBlocked: (pair: PairConfig) => string | undefined;
+  /** Starts a Clone of this folder only. */
+  onClone: (pair: PairConfig) => void;
   onError: (e: unknown) => void;
 }
 
-export function PairList({ pairs, disabled, onError }: Props) {
+export function PairList({ pairs, disabled, cloneBlocked, onClone, onError }: Props) {
   if (pairs.length === 0) return <div className="empty">No folders yet. Add a folder from this Mac to mirror it.</div>;
   return (
     <div>
       {pairs.map((p) => (
-        <PairRow key={p.id} pair={p} disabled={disabled} onError={onError} />
+        <PairRow key={p.id} pair={p} disabled={disabled} cloneBlocked={cloneBlocked(p)} onClone={() => onClone(p)} onError={onError} />
       ))}
     </div>
   );
 }
 
-function PairRow({ pair, disabled, onError }: { pair: PairConfig; disabled: boolean; onError: (e: unknown) => void }) {
+interface RowProps {
+  pair: PairConfig;
+  disabled: boolean;
+  cloneBlocked: string | undefined;
+  onClone: () => void;
+  onError: (e: unknown) => void;
+}
+
+function PairRow({ pair, disabled, cloneBlocked, onClone, onError }: RowProps) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(pair.destinationName);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -83,6 +95,15 @@ function PairRow({ pair, disabled, onError }: { pair: PairConfig; disabled: bool
         )}
       </div>
       <div className="row">
+        <button
+          className="btn"
+          disabled={cloneBlocked !== undefined}
+          title={cloneBlocked ?? `Clone only this folder now (makes ${targetLabel(pair.target)} / ${pair.destinationName} identical to it, deletions included)`}
+          aria-label={`Clone only ${pair.sourcePath}`}
+          onClick={onClone}
+        >
+          Clone
+        </button>
         <button className="btn icon" disabled={disabled} title="Rename destination" onClick={() => setEditing(true)}>
           Edit
         </button>

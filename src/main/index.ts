@@ -6,7 +6,7 @@ import { describeError } from '../core/graph/errors.js';
 import type { Progress } from '../core/types.js';
 import { IPC, type AddFoldersResult, type AppState, type AppSettings, type PairConfig, type RootCandidate, type SftpSettingsPatch, type SftpTestResult, type TargetKind } from '../shared/ipc.js';
 import { AuthService, describeSecureStorage, normalizeTenant } from './auth.js';
-import { ConfigStore, DEFAULT_SFTP, type PersistedSftp, needsAcknowledgement, oneDriveReady, sftpDestinationId, sftpReady } from './config.js';
+import { ConfigStore, DEFAULT_SFTP, type PersistedSftp, needsAcknowledgement, oneDriveReady, pairLabel, pairsToRun, sftpDestinationId, sftpReady } from './config.js';
 import { Logger } from './log.js';
 import { createRoot, identifyAccount, listRootCandidates, provisionDestination, selectExistingRoot, uniqueDestinationName } from './provisioning.js';
 import { RunController } from './runController.js';
@@ -344,18 +344,23 @@ function registerIpc(): void {
 
   /* ---------------- Run ---------------- */
 
-  ipcMain.handle(IPC.startClone, async () => {
+  // With a pair id, Clone runs for that folder only; otherwise for all the enabled folders.
+  ipcMain.handle(IPC.startClone, async (_e, onlyPairId?: string) => {
+    if (onlyPairId !== undefined && typeof onlyPairId !== 'string') throw new Error('Invalid folder.');
     const c = config.get();
     if (runs.running) throw new Error('A Clone is already running.');
     if (needsAcknowledgement(c)) throw new Error('Please confirm the mirror warning before running Clone.');
+    const selected = pairsToRun(c, onlyPairId); // throws when there is nothing to run
+    const only = onlyPairId === undefined ? undefined : { pairId: selected[0]!.id, label: pairLabel(selected[0]!) };
     configureAuth();
-    progress = { phase: 'preparing', itemsDone: 0, itemsTotal: 0, bytesDone: 0, bytesTotal: 0, pairIndex: 0, pairCount: c.pairs.filter((p) => p.enabled).length };
+    progress = { phase: 'preparing', itemsDone: 0, itemsTotal: 0, bytesDone: 0, bytesTotal: 0, pairIndex: 0, pairCount: selected.length };
     const startedAt = Date.now();
     try {
       const run = runs.start({
         client: graphClient(),
         config: c,
         hashCacheFile: path.join(userData, 'hash-cache.json'),
+        onlyPairId,
         log,
         onProgress: (p) => {
           progress = p;
@@ -368,7 +373,9 @@ function registerIpc(): void {
       const summary = await run;
       await config.update((cfg) => {
         cfg.lastRun = summary;
-        if (summary.outcome === 'completed' || summary.outcome === 'completedWithWarnings') cfg.lastSuccessfulRun = { at: summary.finishedAt, summary: summary.summary };
+        // "Last completed" is about the whole set of enabled folders: a single-folder run does not
+        // count for it (the folder's own "last completed" below does).
+        if (!summary.only && (summary.outcome === 'completed' || summary.outcome === 'completedWithWarnings')) cfg.lastSuccessfulRun = { at: summary.finishedAt, summary: summary.summary };
         for (const pr of summary.pairs) {
           const pair = cfg.pairs.find((p) => p.id === pr.pairId);
           if (!pair) continue;
@@ -380,7 +387,7 @@ function registerIpc(): void {
       const message = describeError(err);
       log.error(`Clone failed to run: ${message}`);
       await config.update((cfg) => {
-        cfg.lastRun = { startedAt, finishedAt: Date.now(), outcome: 'failed', summary: message, issues: [{ severity: 'error', code: 'run.failed', message }], pairs: [] };
+        cfg.lastRun = { startedAt, finishedAt: Date.now(), outcome: 'failed', summary: message, issues: [{ severity: 'error', code: 'run.failed', message }], pairs: [], only };
       });
     } finally {
       progress = undefined;

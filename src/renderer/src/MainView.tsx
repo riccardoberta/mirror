@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { AppState, Progress } from '@shared/ipc';
+import type { AppState, PairConfig, Progress } from '@shared/ipc';
 import { AddFolderButton } from './AddFolderButton';
 import { Banner, Dot } from './common';
 import { DetailsSheet } from './DetailsSheet';
@@ -37,6 +37,16 @@ export function MainView({ state, progress, isMac, onError }: Props) {
     } finally {
       setBusy(false);
     }
+  };
+
+  // Why a folder cannot be cloned on its own right now (shown as the tooltip of its Clone button).
+  const cloneBlocked = (p: PairConfig): string | undefined => {
+    if (state.running) return 'A Clone is running.';
+    if (busy) return 'Please wait.';
+    if (!p.enabled) return 'Enable this folder to clone it.';
+    if (state.needsAcknowledgement) return 'Confirm the warning above first.';
+    if (!(p.target === 'onedrive' ? state.oneDriveReady : state.sftpReady)) return 'The destination of this folder is not set up. Open Settings.';
+    return undefined;
   };
 
   const initials = (state.account?.displayName ?? '?')
@@ -128,7 +138,7 @@ export function MainView({ state, progress, isMac, onError }: Props) {
             <h2 style={{ margin: 0 }}>Folders</h2>
             <AddFolderButton state={state} disabled={state.running || busy} onDone={(ws) => ws.forEach((w) => onError(w))} onError={onError} />
           </div>
-          <PairList pairs={state.pairs} disabled={state.running || busy} onError={onError} />
+          <PairList pairs={state.pairs} disabled={state.running || busy} cloneBlocked={cloneBlocked} onClone={(p) => void act(() => window.mirror.startClone(p.id))} onError={onError} />
         </div>
 
         {/* Clone */}
@@ -150,7 +160,7 @@ export function MainView({ state, progress, isMac, onError }: Props) {
                   ? 'Enable at least one folder to run.'
                   : !runnable
                     ? 'A destination used by an enabled folder is not set up. Open Settings.'
-                    : `Mirrors ${enabledPairs.length} folder${enabledPairs.length === 1 ? '' : 's'}. Runs only when you press Clone.`}
+                    : `Mirrors ${enabledPairs.length === 1 ? 'the enabled folder' : `all ${enabledPairs.length} enabled folders`}. To mirror one folder only, use its own Clone button. Nothing runs unless you press Clone.`}
               </span>
             </>
           )}
@@ -160,7 +170,8 @@ export function MainView({ state, progress, isMac, onError }: Props) {
               {lastRun ? (
                 <span className="status">
                   <Dot tone={outcomeTone(lastRun.outcome)} />
-                  {formatDate(lastRun.finishedAt)} · {outcomeLabel(lastRun.outcome)} · {lastRun.summary}
+                  {formatDate(lastRun.finishedAt)} · {lastRun.only ? `only ${lastRun.only.label} · ` : ''}
+                  {outcomeLabel(lastRun.outcome)} · {lastRun.summary}
                   {lastRun.issues.length > 0 && (
                     <>
                       {' · '}

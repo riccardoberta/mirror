@@ -129,10 +129,12 @@ The main screen shows:
 
 - the connected account and the root folder;
 - the list of pairs (`source path → OneDrive / Remote disk / destination name`), each with an on/off
-  switch and the date and outcome of its last attempt and last successful completion;
+  switch, the date and outcome of its last attempt and last successful completion, and its own
+  **Clone** button, which runs that folder only (the folder must be switched on);
 - the big **Clone** button (runs all enabled pairs, one after the other);
 - during a run: the current phase, the current file, a progress bar with the percentage (bytes and file count for uploads, item counts for hashing, folder creation, verification and removals; animated while the amount of work is still unknown), and a **Cancel** button;
-- the date and outcome of the **last attempt** and of the **last completed** run;
+- the date and outcome of the **last attempt** (marked `only <folder>` when it was a single-folder
+  run) and of the **last completed** run of all the enabled folders;
 - **Details** (every issue of the last run with the affected path) and **Settings** (gear icon).
 
 Only one run can be active at a time. Cancelling, quitting or relaunching never resumes a run: the next

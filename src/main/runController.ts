@@ -7,7 +7,7 @@ import type { GraphClient } from '../core/graph/client.js';
 import { HashCache, type HashCacheEntry } from '../core/hashing.js';
 import { runMirror } from '../core/mirror.js';
 import { DEFAULT_ENGINE_OPTIONS, type EngineOptions, type PairRunResult, type PairSpec, type Progress, type RunResult } from '../core/types.js';
-import { type PersistedConfig, sftpReady } from './config.js';
+import { type PersistedConfig, pairLabel, pairsToRun, sftpReady } from './config.js';
 import { connectionSettings } from './sftpSetup.js';
 import type { Logger } from './log.js';
 import type { RunSummary } from '../shared/ipc.js';
@@ -16,6 +16,8 @@ export interface RunDeps {
   client: GraphClient;
   config: PersistedConfig;
   hashCacheFile: string;
+  /** Run only this folder pair instead of all the enabled ones. */
+  onlyPairId?: string;
   log: Logger;
   onProgress: (p: Progress) => void;
 }
@@ -49,8 +51,7 @@ export class RunController {
 
   private async execute(deps: RunDeps, signal: AbortSignal): Promise<RunSummary> {
     const { client, config, log } = deps;
-    const pairs = config.pairs.filter((p) => p.enabled);
-    if (pairs.length === 0) throw new Error('No enabled folder pairs.');
+    const pairs = pairsToRun(config, deps.onlyPairId);
     const usesOneDrive = pairs.some((p) => p.target === 'onedrive');
     const usesSftp = pairs.some((p) => p.target === 'sftp');
     if (usesOneDrive && (!config.account || !config.root)) throw new Error('Connect OneDrive and choose a root folder first.');
@@ -58,7 +59,7 @@ export class RunController {
 
     const specs: PairSpec[] = pairs.map((p) => ({
       id: p.id,
-      label: path.basename(p.sourcePath) || p.sourcePath,
+      label: pairLabel(p),
       sourcePath: p.sourcePath,
       destinationName: p.destinationName,
       target:
@@ -76,7 +77,7 @@ export class RunController {
     };
 
     const hashCache = await loadHashCache(deps.hashCacheFile, log);
-    log.info(`Clone started: ${specs.length} pair(s)${usesOneDrive ? `, OneDrive ${config.account!.username} root "${config.root!.name}"` : ''}${usesSftp ? `, remote disk ${config.sftp!.host}:${config.sftp!.rootPath}` : ''}`);
+    log.info(`Clone started: ${deps.onlyPairId === undefined ? `${specs.length} pair(s)` : `only "${specs[0]!.label}"`}${usesOneDrive ? `, OneDrive ${config.account!.username} root "${config.root!.name}"` : ''}${usesSftp ? `, remote disk ${config.sftp!.host}:${config.sftp!.rootPath}` : ''}`);
     let lastEmit = 0;
     let lastPhase: Progress['phase'] | undefined;
     let lastPair = -1;
@@ -112,9 +113,12 @@ export class RunController {
         }
       },
     });
-    await saveHashCache(deps.hashCacheFile, hashCache, specs, log);
+    // Pruned against every configured folder, not just the ones of this run: a single-folder run
+    // must not throw away the cached hashes of the others.
+    await saveHashCache(deps.hashCacheFile, hashCache, config.pairs.map((p) => p.sourcePath), log);
 
     const summary = summarize(result, specs);
+    if (deps.onlyPairId !== undefined) summary.only = { pairId: specs[0]!.id, label: specs[0]!.label };
     log.info(`Clone finished: ${summary.outcome} — ${summary.summary}`);
     for (const issue of summary.issues) log[issue.severity === 'error' ? 'error' : 'warn'](`[${issue.pairLabel ?? 'run'}] ${issue.code}${issue.relPath ? ` ${issue.relPath}` : ''}: ${issue.message}`);
     return summary;
@@ -166,11 +170,11 @@ async function loadHashCache(file: string, log: Logger): Promise<HashCache> {
   }
 }
 
-async function saveHashCache(file: string, cache: HashCache, specs: PairSpec[], log: Logger): Promise<void> {
+async function saveHashCache(file: string, cache: HashCache, sourcePaths: string[], log: Logger): Promise<void> {
   try {
     const data = cache.toJSON();
     // Keep only entries under configured sources.
-    const roots = specs.map((s) => s.sourcePath.replace(/[\\/]+$/, '') + path.sep);
+    const roots = sourcePaths.map((s) => s.replace(/[\\/]+$/, '') + path.sep);
     for (const k of Object.keys(data)) if (!roots.some((r) => k.startsWith(r))) delete data[k];
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(`${file}.tmp`, JSON.stringify(data), 'utf8');

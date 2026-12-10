@@ -118,3 +118,25 @@ export function needsAcknowledgement(c: PersistedConfig): boolean {
   }
   return false;
 }
+
+/**
+ * Folder pairs a Clone covers: all the enabled ones, or just the given one. A single folder must be
+ * enabled too: the mirror warning (see needsAcknowledgement) is only asked for enabled folders, so a
+ * disabled one may never have been confirmed.
+ */
+export function pairsToRun(c: PersistedConfig, onlyPairId?: string): PairConfig[] {
+  if (onlyPairId === undefined) {
+    const enabled = c.pairs.filter((p) => p.enabled);
+    if (enabled.length === 0) throw new Error('No enabled folder pairs.');
+    return enabled;
+  }
+  const pair = c.pairs.find((p) => p.id === onlyPairId);
+  if (!pair) throw new Error('This folder is no longer configured in Mirror.');
+  if (!pair.enabled) throw new Error('Enable this folder before cloning it.');
+  return [pair];
+}
+
+/** Short name of a pair in progress, logs and summaries: the last component of the source path. */
+export function pairLabel(p: PairConfig): string {
+  return path.basename(p.sourcePath) || p.sourcePath;
+}

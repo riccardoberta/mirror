@@ -116,6 +116,8 @@ export interface RunSummary {
   finishedAt: number;
   outcome: RunOutcome;
   summary: string;
+  /** Set when the run was started for a single folder instead of all the enabled ones. */
+  only?: { pairId: string; label: string };
   issues: Array<Issue & { pairId?: string; pairLabel?: string }>;
   pairs: Array<{ pairId: string; label: string; outcome: PairOutcome; summary: string }>;
 }
@@ -163,7 +165,8 @@ export interface MirrorApi {
   updatePair(id: string, patch: { destinationName?: string; enabled?: boolean }): Promise<AppState>;
   removePair(id: string): Promise<AppState>;
   acknowledge(): Promise<AppState>;
-  startClone(): Promise<void>;
+  /** Runs Clone for all the enabled folders, or only for the given (enabled) folder. */
+  startClone(pairId?: string): Promise<void>;
   cancelClone(): Promise<void>;
   openLogFolder(): Promise<void>;
   openExternal(url: string): Promise<void>;

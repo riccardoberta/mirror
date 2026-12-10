@@ -66,7 +66,7 @@ preconditions, `finalize`, `isQuotaError`. Two implementations:
 
 ## Manual-only guarantee
 
-The only code path that starts a run is the IPC handler for the renderer's **Clone** button
+The only code path that starts a run is the IPC handler for the renderer's **Clone** buttons (the big one for all enabled pairs, the one on each row for that pair only)
 (`IPC.startClone`). There are no file watchers, timers, launch-time or network-event hooks; the
 `RunController` refuses a second concurrent run. Closing the window on macOS leaves a running Clone
 to finish (or cancel from the dock/quit); re-opening never restarts it.
