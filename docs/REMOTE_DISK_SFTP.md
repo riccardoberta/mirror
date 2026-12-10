@@ -133,6 +133,22 @@ Mirror → Settings → **Remote disk**:
 - Every upload goes to `<name>.mirror-part`, gets the local modification time, and is renamed over the
   final name atomically; it is then hashed remotely and compared with the local file.
 - An interrupted transfer is resumed from the partial file on the next Clone and verified.
+- Files are verified in batches while the run goes on, and the manifest is saved every five minutes:
+  an interrupted run checks again only what it handled after the last save.
+
+## Speed
+
+Most of the time of a Clone with many small files is spent by the remote machine, not by the network:
+every file costs it a handful of requests (create, write, close, set the time, rename), and an SSH
+server answers the requests of one connection one at a time.
+
+- *Parallel uploads* in Settings (1–8, default 3) is the number of SSH connections used for uploads:
+  each upload runs on its own. Raise it when the folders hold many small files; lower it if the PC
+  becomes unresponsive. If the PC does not accept that many connections, Mirror carries on with the
+  ones it got and reports it (`remote.fewerConnections`).
+- Folders that only hold generated files are best left out: `node_modules` is excluded by default, and
+  other names can be added under *Excluded names* in Settings.
+- A small file that is new at the destination costs about five requests.
 - Deletions compare size and modification time with the inventory taken at the start of the run and
   skip items that changed in the meantime; folders are removed only when empty.
 - If `Get-FileHash` is not available (e.g. a NAS), set *Remote hash command* to `sha1sum` (Linux) or

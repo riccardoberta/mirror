@@ -38,6 +38,8 @@ export interface UploadReceipt {
   sha1Hash?: string;
   /** Any backend data needed by verifyUploads (e.g. item id, remote path). */
   ref: RemoteRef;
+  /** Modification time (seconds) the backend set on the uploaded file, when it sets one. */
+  mtimeSeconds?: number;
 }
 
 export interface VerifiedHashes {
@@ -93,6 +95,12 @@ export interface DestinationBackend {
   deleteFolder(entry: RemoteEntry, signal?: AbortSignal): Promise<DeleteFolderResult>;
   /** Deletes an item whose type conflicts with the local one (folder subtree included), with precondition. */
   deleteConflicting(entry: RemoteEntry, signal?: AbortSignal): Promise<DeleteResult>;
+
+  /**
+   * Saves backend state (e.g. hash manifest) while the run is still going, so that an interrupted
+   * run does not have to verify again what it had already verified. Called from time to time.
+   */
+  checkpoint?(signal?: AbortSignal): Promise<void>;
 
   /** Called once after the pair run (success or not) to flush backend state (e.g. hash manifest). */
   finalize?(signal?: AbortSignal): Promise<void>;

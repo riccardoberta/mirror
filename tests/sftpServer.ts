@@ -25,6 +25,13 @@ export interface SftpTestServerOptions {
   maxPath?: number;
   /** Emulate a hash command that cannot read native paths of this length or more (it prints ERROR). */
   hashMaxPath?: number;
+  /** Emulate a volume that stores modification times rounded down to a multiple of this many seconds (FAT: 2). */
+  mtimeRounding?: number;
+  /**
+   * Emulate a slow machine: the SFTP requests of one connection are answered one at a time (as an
+   * OpenSSH server does), each after this many milliseconds. Connections do not wait for each other.
+   */
+  requestDelayMs?: number;
 }
 
 export class SftpTestServer {
@@ -41,6 +48,10 @@ export class SftpTestServer {
   rejectAuth: boolean;
   maxPath: number | undefined;
   hashMaxPath: number | undefined;
+  mtimeRounding: number | undefined;
+  requestDelayMs: number | undefined;
+  /** Clients that authenticated since the server started. */
+  connections = 0;
 
   private constructor(baseDir: string, port: number, server: Server, clientKey: string, hostFp: string, opts: SftpTestServerOptions) {
     this.baseDir = baseDir;
@@ -53,16 +64,23 @@ export class SftpTestServer {
     this.rejectAuth = opts.rejectAuth ?? false;
     this.maxPath = opts.maxPath;
     this.hashMaxPath = opts.hashMaxPath;
+    this.mtimeRounding = opts.mtimeRounding;
+    this.requestDelayMs = opts.requestDelayMs;
   }
 
   static async start(opts: SftpTestServerOptions = {}): Promise<SftpTestServer> {
     const baseDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mirror-sftp-'));
-    const hostKeys = utils.generateKeyPairSync('ed25519');
-    const clientKeys = utils.generateKeyPairSync('ed25519');
-    const clientPub = utils.parseKey(clientKeys.public);
-    if (clientPub instanceof Error) throw clientPub;
-    const hostPub = utils.parseKey(hostKeys.public);
-    if (hostPub instanceof Error) throw hostPub;
+    // ssh2 now and then generates an ed25519 pair whose public key it cannot parse back
+    // ("Malformed OpenSSH public key"): generate again until it can.
+    const usableKeyPair = () => {
+      for (;;) {
+        const keys = utils.generateKeyPairSync('ed25519');
+        const pub = utils.parseKey(keys.public);
+        if (!(pub instanceof Error)) return { keys, pub };
+      }
+    };
+    const { keys: hostKeys, pub: hostPub } = usableKeyPair();
+    const { keys: clientKeys, pub: clientPub } = usableKeyPair();
     const hostFp = `SHA256:${createHash('sha256').update(hostPub.getPublicSSH()).digest('base64').replace(/=+$/, '')}`;
 
     let instance: SftpTestServer;
@@ -74,6 +92,7 @@ export class SftpTestServer {
         ctx.accept();
       });
       client.on('ready', () => {
+        instance.connections++;
         (client as unknown as { setNoDelay(v: boolean): void }).setNoDelay(true);
         client.on('session', (accept) => {
           const session = accept();
@@ -162,6 +181,19 @@ export class SftpTestServer {
       this.onOp?.(op, p, detail, conn);
     };
 
+    // Slow machine: the handlers registered below run through a queue of this connection.
+    let queue: Promise<void> = Promise.resolve();
+    const register = sftp.on.bind(sftp) as (event: string, handler: (...args: never[]) => void) => unknown;
+    (sftp as unknown as { on: typeof register }).on = (event, handler) =>
+      register(event, (...args: never[]) => {
+        const delay = this.requestDelayMs;
+        if (!delay) return handler(...args);
+        queue = queue
+          .then(() => new Promise<void>((r) => setTimeout(r, delay)))
+          .then(() => handler(...args))
+          .catch(() => {});
+      });
+
     sftp.on('OPEN', (reqid, filename, pflags) => {
       try {
         const flags = flagsToString(pflags) ?? 'r';
@@ -222,7 +254,10 @@ export class SftpTestServer {
     sftp.on('SETSTAT', (reqid, p, attrs) => {
       try {
         hook('SETSTAT', p);
-        if (attrs.mtime !== undefined) fs.utimesSync(this.resolve(p), attrs.atime ?? attrs.mtime, attrs.mtime);
+        if (attrs.mtime !== undefined) {
+          const mtime = this.mtimeRounding ? Math.floor(attrs.mtime / this.mtimeRounding) * this.mtimeRounding : attrs.mtime;
+          fs.utimesSync(this.resolve(p), attrs.atime ?? attrs.mtime, mtime);
+        }
         sftp.status(reqid, STATUS_CODE.OK);
       } catch (e) {
         fail(reqid, e);

@@ -457,3 +457,150 @@ describe('long paths and forbidden characters (simulated Windows OpenSSH)', () =
     expect(writes()).toBe(before);
   });
 });
+
+describe('speed: connections, requests per file, progress saved during the run', () => {
+  const numbered = (n: number): Record<string, string> => Object.fromEntries(Array.from({ length: n }, (_, i) => [`d${i % 4}/f${i}.txt`, `content of file ${i}`]));
+  const manifestOf = (name: string): Record<string, { size: number; mtime: number; sha1: string }> => {
+    try {
+      return JSON.parse(fsSync.readFileSync(server.local(`${dest(name)}/.mirror-manifest.json`), 'utf8')).files;
+    } catch {
+      return {};
+    }
+  };
+
+  it('uploads over one SSH connection per parallel upload', async () => {
+    const tree = numbered(40);
+    const pair = await pairFor(await makeTempDir(tree), 'Docs');
+    const before = server.connections;
+    const res = await run([pair], { uploadConcurrency: 3 }, { connections: 3 });
+    expect(res.outcome, JSON.stringify(res.pairs[0]?.issues)).toBe('completed');
+    expect(server.connections - before).toBe(3);
+    expect(server.tree(dest('Docs'))).toMatchObject(tree);
+    expect(Object.keys(manifestOf('Docs'))).toHaveLength(40);
+
+    // A single connection stays the default.
+    const pair2 = await pairFor(await makeTempDir(tree), 'Single');
+    const before2 = server.connections;
+    expect((await run([pair2], { uploadConcurrency: 3 })).outcome).toBe('completed');
+    expect(server.connections - before2).toBe(1);
+  });
+
+  it('is faster with several connections on a machine that answers each connection one request at a time', async () => {
+    server.requestDelayMs = 5;
+    const tree = numbered(48);
+    const timed = async (name: string, connections: number): Promise<number> => {
+      const pair = await pairFor(await makeTempDir(tree), name);
+      const t = Date.now();
+      const res = await run([pair], { uploadConcurrency: connections }, { connections });
+      expect(res.outcome, JSON.stringify(res.pairs[0]?.issues)).toBe('completed');
+      return Date.now() - t;
+    };
+    const one = await timed('One', 1);
+    const four = await timed('Four', 4);
+    expect(four).toBeLessThan(one * 0.6);
+  }, 30_000);
+
+  it('carries on with fewer connections, and says so, when the machine does not accept more', async () => {
+    const tree = numbered(12);
+    const pair = await pairFor(await makeTempDir(tree), 'Docs');
+    // The first connection is open by the time the destination is listed; the next ones are refused.
+    server.onOp = (op) => {
+      if (op === 'OPENDIR') server.rejectAuth = true;
+    };
+    const res = await run([pair], { uploadConcurrency: 3 }, { connections: 3 });
+    expect(res.outcome).toBe('completedWithWarnings');
+    expect(res.pairs[0]?.issues.map((i) => i.code)).toEqual(['remote.fewerConnections']);
+    expect(res.pairs[0]?.issues[0]?.message).toMatch(/did not accept connection number 2 .*continued on 1 connection/);
+    expect(server.tree(dest('Docs'))).toMatchObject(tree);
+  });
+
+  it('a new file costs no lookup for a partial upload, no removal before the rename and no read-back of its time', async () => {
+    const src = await makeTempDir(numbered(8));
+    const pair = await pairFor(src, 'Docs');
+    expect((await run([pair])).outcome).toBe('completed');
+    const onFiles = (op: string) => server.ops.filter((o) => o.op === op && /\.txt(\.mirror-part)?$/.test(o.path));
+    expect(onFiles('STAT').filter((o) => o.path.endsWith('.mirror-part'))).toEqual([]);
+    expect(onFiles('REMOVE')).toEqual([]);
+    // Two files of the batch are read back, to check that the machine keeps the times it is given.
+    expect(onFiles('STAT').length).toBeLessThanOrEqual(2);
+    expect(Object.keys(manifestOf('Docs'))).toHaveLength(8);
+
+    // Nothing to do, and nothing to hash again, on the next run.
+    const execs = server.ops.filter((o) => o.op === 'EXEC').length;
+    const again = await run([pair]);
+    expect(again.pairs[0]?.counters).toMatchObject({ filesUploaded: 0, unchanged: 8 });
+    expect(server.ops.filter((o) => o.op === 'EXEC').length).toBe(execs);
+
+    // A file that is already there is still replaced.
+    await fs.writeFile(path.join(src, 'd1/f1.txt'), 'a different and longer content');
+    const changed = await run([pair]);
+    expect(changed.outcome).toBe('completed');
+    expect(changed.pairs[0]?.counters).toMatchObject({ filesUploaded: 1, unchanged: 7 });
+    expect(server.tree(dest('Docs'))['d1/f1.txt']).toBe('a different and longer content');
+  });
+
+  it('records the time the volume really stored when it does not keep times exactly (FAT)', async () => {
+    server.mtimeRounding = 2;
+    const src = await makeTempDir({ 'even.txt': 'even', 'odd.txt': 'odd' });
+    await fs.utimes(path.join(src, 'even.txt'), 1_700_000_000, 1_700_000_000);
+    await fs.utimes(path.join(src, 'odd.txt'), 1_700_000_001, 1_700_000_001);
+    const pair = await pairFor(src, 'Docs');
+    expect((await run([pair])).outcome).toBe('completed');
+    expect(manifestOf('Docs')['odd.txt']?.mtime).toBe(1_700_000_000);
+    expect(manifestOf('Docs')['even.txt']?.mtime).toBe(1_700_000_000);
+    const execs = server.ops.filter((o) => o.op === 'EXEC').length;
+    expect((await run([pair])).pairs[0]?.counters).toMatchObject({ filesUploaded: 0, unchanged: 2 });
+    expect(server.ops.filter((o) => o.op === 'EXEC').length).toBe(execs);
+  });
+
+  it('verifies in batches and saves its progress during the run, not only at the end', async () => {
+    const pair = await pairFor(await makeTempDir(numbered(6)), 'Docs');
+    // What the destination has on record each time the upload of a file starts.
+    const recorded: number[] = [];
+    server.onOp = (op, p) => {
+      if (op === 'OPEN' && /f\d\.txt\.mirror-part$/.test(p)) recorded.push(Object.keys(manifestOf('Docs')).length);
+    };
+    let hostSaves = 0;
+    const res = await runMirror({
+      pairs: [pair],
+      backendFor: async (p) => new SftpBackend(target(server, p.destinationName)),
+      options: { ...DEFAULT_ENGINE_OPTIONS, uploadConcurrency: 1, verifyBatchFiles: 2, checkpointIntervalMs: 0 },
+      hashCache: new HashCache(),
+      onCheckpoint: async () => {
+        hostSaves++;
+      },
+    });
+    expect(res.outcome, JSON.stringify(res.pairs[0]?.issues)).toBe('completed');
+    expect(recorded).toEqual([0, 0, 2, 2, 4, 4]);
+    expect(hostSaves).toBe(3);
+    expect(Object.keys(manifestOf('Docs'))).toHaveLength(6);
+  });
+
+  it('with the default interval a short run saves its progress once, at the end', async () => {
+    const pair = await pairFor(await makeTempDir(numbered(6)), 'Docs');
+    expect((await run([pair], { verifyBatchFiles: 2 })).outcome).toBe('completed');
+    expect(server.ops.filter((o) => o.op === 'OPEN' && o.path.endsWith('.mirror-manifest.json.mirror-part'))).toHaveLength(1);
+  });
+
+  it('reads back a manifest of more than 50 MB (a destination with hundreds of thousands of files)', async () => {
+    const pair = await pairFor(await makeTempDir({ 'a.txt': 'A' }), 'Docs');
+    const files: Record<string, unknown> = {};
+    for (let i = 0; i < 330_000; i++) files[`a folder with a long enough name/number ${i}/and a file name that is not short either ${i}.dat`] = { size: i, mtime: 1_700_000_000 + i, sha1: 'A'.repeat(40) };
+    const file = server.local(`${dest('Docs')}/.mirror-manifest.json`);
+    await fs.writeFile(file, JSON.stringify({ version: 1, files }));
+    expect((await fs.stat(file)).size).toBeGreaterThan(50 * 1024 * 1024);
+    const res = await run([pair]);
+    expect(res.outcome, JSON.stringify(res.pairs[0]?.issues)).toBe('completed');
+    // Rows of files that are no longer there are dropped.
+    expect(Object.keys(manifestOf('Docs'))).toEqual(['a.txt']);
+  }, 60_000);
+
+  it('node_modules folders are not mirrored, and copies made by earlier runs are removed', async () => {
+    const pair = await pairFor(await makeTempDir({ 'app/index.js': 'app', 'app/node_modules/lib/index.js': 'lib', 'node_modules/top.js': 'top' }), 'Docs');
+    expect((await run([pair], { excludeNames: [] })).pairs[0]?.counters).toMatchObject({ filesUploaded: 3 });
+    const res = await run([pair]);
+    expect(res.outcome, JSON.stringify(res.pairs[0]?.issues)).toBe('completed');
+    expect(res.pairs[0]?.counters).toMatchObject({ filesUploaded: 0, filesDeleted: 2, foldersDeleted: 3, unchanged: 1 });
+    expect(server.tree(dest('Docs'))).toEqual({ app: null, 'app/index.js': 'app' });
+  });
+});

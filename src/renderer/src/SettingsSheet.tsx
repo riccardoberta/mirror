@@ -177,7 +177,7 @@ export function SettingsSheet({ state, onClose, onError }: Props) {
         <div className="row between" style={{ marginTop: 12 }}>
           <div>
             <div>Parallel uploads</div>
-            <div className="muted small">1–8. Lower this if OneDrive throttles you often.</div>
+            <div className="muted small">1–8. On the remote disk each one uses its own SSH connection. Lower this if OneDrive throttles you often.</div>
           </div>
           <input type="number" min={1} max={8} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} style={{ width: 64 }} />
         </div>

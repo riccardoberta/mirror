@@ -77,6 +77,7 @@ export class RunController {
     };
 
     const hashCache = await loadHashCache(deps.hashCacheFile, log);
+    const sourcePaths = config.pairs.map((p) => p.sourcePath);
     log.info(`Clone started: ${deps.onlyPairId === undefined ? `${specs.length} pair(s)` : `only "${specs[0]!.label}"`}${usesOneDrive ? `, OneDrive ${config.account!.username} root "${config.root!.name}"` : ''}${usesSftp ? `, remote disk ${config.sftp!.host}:${config.sftp!.rootPath}` : ''}`);
     let lastEmit = 0;
     let lastPhase: Progress['phase'] | undefined;
@@ -87,7 +88,8 @@ export class RunController {
       backendFor: async (pair): Promise<DestinationBackend> => {
         if (pair.target.kind === 'onedrive') return new OneDriveBackend(client, { ...pair.target, destinationName: pair.destinationName }, options);
         const s = config.sftp!;
-        return new SftpBackend({ connection: sftpConn!, rootPath: s.rootPath, rootId: s.rootId!, destinationName: pair.destinationName, hashCommand: s.hashCommand });
+        // One SSH connection per parallel upload: the remote machine serves a connection's requests one at a time.
+        return new SftpBackend({ connection: sftpConn!, rootPath: s.rootPath, rootId: s.rootId!, destinationName: pair.destinationName, hashCommand: s.hashCommand, connections: options.uploadConcurrency });
       },
       preflight: usesOneDrive
         ? async (sig) => {
@@ -100,6 +102,9 @@ export class RunController {
       options,
       hashCache,
       signal,
+      onCheckpoint: async () => {
+        if (hashCache.isDirty) await saveHashCache(deps.hashCacheFile, hashCache, sourcePaths, log);
+      },
       log: (m) => log.info(m),
       onProgress: (p) => {
         // Throttle the stream of byte/file updates, but never drop a change of phase or pair:
@@ -115,7 +120,7 @@ export class RunController {
     });
     // Pruned against every configured folder, not just the ones of this run: a single-folder run
     // must not throw away the cached hashes of the others.
-    await saveHashCache(deps.hashCacheFile, hashCache, config.pairs.map((p) => p.sourcePath), log);
+    await saveHashCache(deps.hashCacheFile, hashCache, sourcePaths, log);
 
     const summary = summarize(result, specs);
     if (deps.onlyPairId !== undefined) summary.only = { pairId: specs[0]!.id, label: specs[0]!.label };

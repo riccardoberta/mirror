@@ -44,6 +44,7 @@ Local folders are real temporary directories. These tests were executed during d
 | QuickXorHash correctness | `quickxorhash.test.ts` (59 published vectors + streaming) |
 | Real HTTP shapes (Content-Length, Content-Range, nextLink, Retry-After) | `http.test.ts` against a local HTTP stub |
 | Remote disk: first copy, no-op (manifest), update, delete, rename, adoption of an existing backup (remote hashing), remote edits reverted | `sftp.test.ts` |
+| Remote disk speed: one SSH connection per parallel upload (and fewer when refused), requests per new file, batch verification and progress saved during the run, a manifest over 50 MB, `node_modules` excluded | `sftp.test.ts` |
 | Remote disk safety: missing/mismatched marker, missing root (disk unplugged), missing destination, size+mtime precondition, non-empty folder, interrupted upload resumed via `.mirror-part`, hash tool unavailable, host key mismatch, auth failure, TOFU fingerprint, cancellation | `sftp.test.ts` |
 
 What the simulation cannot prove: OneDrive's exact validation messages, server-side name

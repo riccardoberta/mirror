@@ -166,7 +166,7 @@ Mirror never reports *Completed* while errors or divergences remain.
   write. A missing folder, an unmounted disk, a permission error or a partial listing abort the pair.
 - **An empty source never silently wipes a destination** (configurable in Settings for the rare case
   where that is what you want).
-- **Copies first, then verification, then deletions.** Deletions run only if every copy succeeded;
+- **Copies first, verified in batches as the run goes on, then deletions.** Deletions run only if every copy succeeded;
   each is guarded by a precondition (eTag / size + mtime) and folders are re-checked to be empty right
   before deletion. On the remote disk uploads are written to a `.mirror-part` file and renamed over the
   target, so a half-written file never replaces a good one.
@@ -191,7 +191,7 @@ list with the exact behaviour is in [`docs/LIMITS.md`](docs/LIMITS.md).
 
 - **Hidden files** (dotfiles) are mirrored. A short default exclusion list (`.DS_Store`, `.localized`,
   `Icon\r`, `.Trashes`, `.Spotlight-V100`, `.fseventsd`, `.TemporaryItems`, `._*` AppleDouble files,
-  `desktop.ini`, `Thumbs.db`, …) is configurable.
+  `desktop.ini`, `Thumbs.db`, `node_modules`, …) is configurable.
 - **macOS packages/bundles** (`.app`, `.rtfd`, `.pages`, `.photoslibrary`, …) are mirrored as ordinary
   folders with their inner files.
 - **Symbolic links** are not followed and not uploaded (so links pointing outside the source are never
@@ -220,7 +220,7 @@ list with the exact behaviour is in [`docs/LIMITS.md`](docs/LIMITS.md).
 | OneDrive root folder | Create or pick another top-level folder; destinations are re-created under it, the old ones are kept, and the mirror warning must be confirmed again. |
 | Remote disk | Host, user, port, private key and passphrase, root folder, hash command; *Test connection*, *Set up root folder*, recorded host key (*forget* after reinstalling the remote machine). |
 | Excluded names / prefixes | Items not considered part of the source (and therefore removed from destinations). |
-| Parallel uploads | 1–8 concurrent uploads (default 3). Lower it if you are throttled often. |
+| Parallel uploads | 1–8 concurrent uploads (default 3). On the remote disk each one uses its own SSH connection: raise it for folders with many small files. Lower it if OneDrive throttles you often. |
 | Allow an empty source to empty its destination | Off by default. |
 | Open log folder | Daily log files (14 days kept), tokens never logged. |
 | Disconnect | Signs out and deletes the token cache; configuration is kept. |

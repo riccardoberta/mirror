@@ -237,6 +237,18 @@ export interface EngineOptions {
   uploadChunkSize: number;
   /** Max path length accepted by OneDrive (characters, decoded, including destination path). */
   maxPathLength: number;
+  /**
+   * Uploaded files are verified in batches while the run goes on, not all together at the end:
+   * a batch closes at this many files or `verifyBatchBytes`, whichever comes first.
+   */
+  verifyBatchFiles: number;
+  verifyBatchBytes: number;
+  /**
+   * Minimum time between two saves of the run's bookkeeping (destination hash manifest, local hash
+   * cache) while the run goes on. An interrupted run has to check again only what came after the
+   * last save.
+   */
+  checkpointIntervalMs: number;
 }
 
 export const DEFAULT_EXCLUDE_NAMES = [
@@ -252,6 +264,8 @@ export const DEFAULT_EXCLUDE_NAMES = [
   '.com.apple.timemachine.donotpresent',
   'desktop.ini',
   'Thumbs.db',
+  // Dependencies that the package manager downloads again: tens of thousands of small files.
+  'node_modules',
 ];
 
 export const DEFAULT_EXCLUDE_PREFIXES = ['._'];
@@ -264,6 +278,9 @@ export const DEFAULT_ENGINE_OPTIONS: EngineOptions = {
   largeFileThreshold: 4 * 1024 * 1024,
   uploadChunkSize: 32 * 320 * 1024, // 10 MiB
   maxPathLength: 400,
+  verifyBatchFiles: 2000,
+  verifyBatchBytes: 2 * 1024 * 1024 * 1024,
+  checkpointIntervalMs: 5 * 60 * 1000,
 };
 
 export type PairTarget =

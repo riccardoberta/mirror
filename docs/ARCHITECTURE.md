@@ -57,8 +57,11 @@ preconditions, `finalize`, `isQuotaError`. Two implementations:
    are hashed: remotely in batches where the backend can (SFTP), locally with a size+mtime+inode cache.
 5. **Plan** — `replaceType → mkdir (shallow first) → move → upload → deleteFile → deleteFolder (deep first)`.
    Problem paths and their ancestors are protected from deletion. Empty-source guard.
-6. **Execute** — uploads with bounded concurrency through the backend; a verification phase compares
-   size and hash of everything uploaded. Deletions only when all copies succeeded and verified and the
+6. **Execute** — uploads with bounded concurrency through the backend (on SFTP, one SSH connection
+   per parallel upload: a server answers the requests of one connection one at a time), in batches of
+   `verifyBatchFiles` / `verifyBatchBytes`; each batch is verified (size and hash) before the next
+   one starts, and the bookkeeping is saved every `checkpointIntervalMs` (`backend.checkpoint`, then
+   the host's hash cache). Deletions only when all copies succeeded and verified and the
    run was not cancelled, each with the backend's precondition; folders re-checked empty. Final local
    re-scan detects concurrent changes.
 7. **Report** — per-pair outcome (`completed`, `completedWithWarnings`, `incomplete`, `aborted`,

@@ -16,6 +16,11 @@ export interface MirrorRunInput {
   hashCache: HashCache;
   signal?: AbortSignal;
   onProgress?: ProgressListener;
+  /**
+   * Called from time to time during a pair (see EngineOptions.checkpointIntervalMs), after the
+   * destination saved its own bookkeeping: the host saves what it keeps between runs (hash cache).
+   */
+  onCheckpoint?: () => Promise<void>;
   log?: (m: string) => void;
 }
 
@@ -96,6 +101,22 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
   try {
     emit('preparing', 'Connecting to the destination');
     backend = await input.backendFor(pair);
+    const destination = backend;
+
+    // Saves the bookkeeping of the run when the last save is old enough, so that an interrupted run
+    // does not hash again, on both sides, everything it had already compared or verified.
+    let lastCheckpoint = Date.now();
+    const checkpoint = async (): Promise<void> => {
+      if (Date.now() - lastCheckpoint < options.checkpointIntervalMs) return;
+      try {
+        await destination.checkpoint?.(signal);
+        await input.onCheckpoint?.();
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        log(`[${pair.label} → ${destination.label}] could not save the progress of the run: ${describeError(err)}`);
+      }
+      lastCheckpoint = Date.now();
+    };
 
     // ---- 1. Destination identity.
     emit('preparing', 'Verifying destination');
@@ -159,7 +180,12 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
       const need = remoteHashCandidates(local, remote);
       if (need.length > 0) {
         emit('hashing', `Hashing ${need.length} file(s) at the destination`, undefined, { done: 0, total: need.length });
-        await backend.fillRemoteHashes(need, signal, (d, t) => emit('hashing', `Hashing files at the destination (${d}/${t})`, undefined, { done: d, total: t }));
+        // In slices, so that the hashes obtained so far can be saved along the way.
+        const slice = 4000;
+        for (let i = 0; i < need.length; i += slice) {
+          await backend.fillRemoteHashes(need.slice(i, i + slice), signal, (d) => emit('hashing', `Hashing files at the destination (${i + d}/${need.length})`, undefined, { done: i + d, total: need.length }));
+          await checkpoint();
+        }
       }
     }
 
@@ -177,6 +203,7 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
         try {
           h = await hashFile(abs, signal);
           if (h.size === entry.size) hashCache.set(abs, entry.size, entry.mtimeMs, entry.ino, h);
+          await checkpoint();
         } catch (err) {
           if (isAbortError(err)) throw new CancelledError();
           // Unreadable file: treat as a local problem so that its remote copy is protected.
@@ -218,6 +245,7 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
       onProgress: input.onProgress,
       progressBase: base,
       rescan: () => scan(false),
+      checkpoint,
       initialIssues: [...pathLimitIssues, ...planned.issues],
       startedAt,
       log,

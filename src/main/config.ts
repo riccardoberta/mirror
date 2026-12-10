@@ -9,7 +9,7 @@ export interface PersistedSftp extends SftpSettings {
 }
 
 export interface PersistedConfig {
-  version: 1;
+  version: number;
   settings: AppSettings;
   account?: AccountInfo;
   root?: RootFolderInfo;
@@ -39,9 +39,16 @@ export const DEFAULT_SFTP: SftpSettings = {
   hashCommand: 'powershell',
 };
 
+/**
+ * Version of the persisted configuration.
+ * 2: `node_modules` joined the default excluded names; it is added once to a configuration saved
+ *    before that (the list stays editable in Settings, and a later removal is respected).
+ */
+export const CONFIG_VERSION = 2;
+
 /** JSON configuration persisted in the app's user-data folder. Written atomically. */
 export class ConfigStore {
-  private data: PersistedConfig = { version: 1, settings: { ...DEFAULT_SETTINGS }, pairs: [] };
+  private data: PersistedConfig = { version: CONFIG_VERSION, settings: { ...DEFAULT_SETTINGS }, pairs: [] };
 
   constructor(private readonly file: string) {}
 
@@ -49,9 +56,11 @@ export class ConfigStore {
     try {
       const raw = await fs.readFile(this.file, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PersistedConfig>;
+      const settings = { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) };
+      if ((parsed.version ?? 1) < 2 && !settings.excludeNames.includes('node_modules')) settings.excludeNames = [...settings.excludeNames, 'node_modules'];
       this.data = {
-        version: 1,
-        settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
+        version: CONFIG_VERSION,
+        settings,
         account: parsed.account,
         root: parsed.root,
         sftp: parsed.sftp ? { ...DEFAULT_SFTP, ...parsed.sftp } : undefined,

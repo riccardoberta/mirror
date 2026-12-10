@@ -11,7 +11,7 @@ folder, including empty sub-folders. Everything else is best-effort or out of sc
 | Same path, different size | Re-uploaded. |
 | Same path, same size | OneDrive: local `quickXorHash` compared with `file.hashes.quickXorHash` (the only hash available on OneDrive for Business; also present on personal accounts). Remote disk: SHA-1 computed on the remote machine (cached in `.mirror-manifest.json` by size + mtime). Equal → skipped. |
 | The destination reports no hash for a file | Re-uploaded, with a warning (`remote.noHash`). Zero-byte files are considered identical by size. On the remote disk this happens when the hash command is unavailable or set to *None* (`remote.hashingUnavailable`). |
-| After each upload | OneDrive: the driveItem returned by Graph is verified (size and `quickXorHash`). Remote disk: the uploaded files are hashed remotely in one batch and compared. A mismatch is an error and prevents deletions. |
+| After each upload | OneDrive: the driveItem returned by Graph is verified (size and `quickXorHash`). Remote disk: the uploaded files are hashed remotely and compared, in batches of 2,000 files (or 2 GB) while the run goes on. A mismatch is an error and prevents deletions. |
 | Local hash cache | Hashes are cached per absolute path with size + mtime + inode (`hash-cache.json` in the app's data folder). A changed size/mtime invalidates the entry. The cache never replaces the remote comparison. |
 
 ## Items that are **not** representable on OneDrive (reported, never silently skipped)
@@ -39,8 +39,13 @@ listing is never treated as "the files were deleted".
 
 `.DS_Store`, `.localized`, `Icon\r`, `.Trashes`, `.Spotlight-V100`, `.fseventsd`, `.TemporaryItems`,
 `.DocumentRevisions-V100`, `.VolumeIcon.icns`, `.com.apple.timemachine.donotpresent`, `desktop.ini`,
-`Thumbs.db`, and names starting with `._` (AppleDouble resource forks). Excluded items are not part of
-the source, so a copy of them on OneDrive is removed. Other hidden files (dotfiles) **are** mirrored.
+`Thumbs.db`, `node_modules`, and names starting with `._` (AppleDouble resource forks). Excluded items
+are not part of the source, so a copy of them at the destination is removed. Other hidden files
+(dotfiles) **are** mirrored.
+
+`node_modules` folders (dependencies that `npm install` downloads again, typically tens of thousands
+of small files) joined the list later: it is added once to a configuration saved before that. Remove
+the name in Settings to mirror them.
 
 ## macOS metadata that is lost
 
@@ -68,6 +73,9 @@ OneDrive stores a byte stream per file; Mirror does not try to encode anything e
   be empty right before deletion (`remote.folderNotEmpty`).
 - Remote disk uploads are written to `<name>.mirror-part` and renamed over the target; an interrupted
   transfer is resumed from the partial file on the next run and verified by hash.
+- A long run saves its bookkeeping (the destination's hash manifest, the local hash cache) every five
+  minutes. After an interruption — also quitting the app — the next Clone hashes again, on both
+  sides, only the files handled after the last save; nothing is uploaded twice.
 - Local files changed during the run are detected by a final re-scan (`local.changedDuringRun`) and
   the run is reported as *Incomplete* ("not guaranteed consistent").
 - A type mismatch (file ↔ folder at the same path) requires removing the remote item before uploading;

@@ -61,9 +61,17 @@ export class SftpConnection {
     this.whenClosed.catch(() => {}); // avoid unhandled rejection when nobody is racing
   }
 
+  /** True once the connection has dropped (or was closed): every further operation fails. */
+  get closed(): boolean {
+    return this.closedError !== undefined;
+  }
+
   /** Races an operation against connection loss. */
   guard<T>(p: Promise<T>): Promise<T> {
-    if (this.closedError) return Promise.reject(this.closedError);
+    if (this.closedError) {
+      p.catch(() => {}); // it fails too, for the same reason: reported once, through the returned promise
+      return Promise.reject(this.closedError);
+    }
     return Promise.race([p, this.whenClosed]);
   }
 
@@ -209,16 +217,27 @@ export class SftpConnection {
     return this.guard(new Promise((resolve, reject) => this.s.rename(from, to, (err) => (err ? reject(wrap(err, `rename ${from} → ${to}`)) : resolve()))));
   }
 
-  /** Atomic replace when the server supports posix-rename@openssh.com; otherwise unlink + rename. */
-  async renameReplace(from: string, to: string): Promise<void> {
-    const posix = await new Promise<boolean>((resolve) => {
+  /**
+   * Atomic replace when the server supports posix-rename@openssh.com; otherwise unlink + rename.
+   * `targetExists: false` (the caller's inventory has no item at `to`) saves the unlink: a plain
+   * rename is tried first, and the unlink happens only if that fails because an item is there after all.
+   */
+  async renameReplace(from: string, to: string, targetExists?: boolean): Promise<void> {
+    const posix = await this.guard(new Promise<boolean>((resolve) => {
       try {
         this.s.ext_openssh_rename(from, to, (err) => resolve(!err));
       } catch {
         resolve(false);
       }
-    });
+    }));
     if (posix) return;
+    if (targetExists === false) {
+      try {
+        return await this.rename(from, to);
+      } catch {
+        if (this.closed) throw this.closedError;
+      }
+    }
     await this.unlink(to);
     await this.rename(from, to);
   }

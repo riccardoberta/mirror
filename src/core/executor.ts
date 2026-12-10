@@ -22,6 +22,8 @@ export interface ExecutorContext {
   progressBase: Pick<Progress, 'pairIndex' | 'pairCount' | 'pairId' | 'pairLabel'>;
   /** Re-scan the source at the end to detect changes made during the run. */
   rescan: () => Promise<LocalInventory>;
+  /** Saves the run's bookkeeping when a save is due (see EngineOptions.checkpointIntervalMs). */
+  checkpoint?: () => Promise<void>;
   /** Issues collected before execution (planner / inventory). */
   initialIssues: Issue[];
   startedAt: number;
@@ -29,12 +31,14 @@ export interface ExecutorContext {
 }
 
 type ItemPath = { relPath: string };
+/** An uploaded file waiting for verification. */
+type Uploaded = { receipt: UploadReceipt; local: LocalEntry; expected: FileHashes; stat: { size: number; mtimeMs: number; ino: number } };
 
 /**
  * Executes a plan for one pair against a destination backend.
  *
- * Order: type replacements → folder creation → moves → uploads → verification → deletions (only
- * when every copy succeeded and verified, and the run was not cancelled) → local re-scan.
+ * Order: type replacements → folder creation → moves → uploads, verified batch by batch → deletions
+ * (only when every copy succeeded and verified, and the run was not cancelled) → local re-scan.
  */
 export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> {
   const { backend, pair, plan, options, signal } = ctx;
@@ -84,7 +88,6 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
   };
 
   const extraDeletes: PlanOp[] = [];
-  const receipts: Array<{ receipt: UploadReceipt; local: LocalEntry; expected: FileHashes; stat: { size: number; mtimeMs: number; ino: number } }> = [];
 
   try {
     // ---------------- Type replacements (remote file ↔ folder mismatch)
@@ -171,74 +174,25 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
       itemsDone++;
     }
 
-    // ---------------- Uploads (bounded concurrency)
+    // ---------------- Uploads (bounded concurrency), verified batch by batch
     const uploads = plan.ops.filter((o): o is Extract<PlanOp, { type: 'upload' }> => o.type === 'upload');
     let uploadsDone = 0;
+    let verifiedDone = 0;
+    let quotaHit = false;
     const uploadStep = (): { done: number; total: number } => ({ done: uploadsDone, total: uploads.length });
-    emit('uploading', 'Uploading files', undefined, uploadStep());
-    let next = 0;
-    const workers = Array.from({ length: Math.max(1, Math.min(8, options.uploadConcurrency)) }, async () => {
-      for (;;) {
-        checkCancel();
-        const op = uploads[next++];
-        if (!op) return;
-        if (isBlocked(op.relPath)) {
-          fail('skipped.parentFailed', op.relPath, 'skipped because a parent operation failed');
-          copyFailures++;
-          itemsDone++;
-          uploadsDone++;
-          continue;
-        }
-        const parentRef = folderRefs.get(parentOf(op.relPath));
-        if (!parentRef) {
-          fail('skipped.parentMissing', op.relPath, 'parent folder was not created');
-          copyFailures++;
-          itemsDone++;
-          uploadsDone++;
-          continue;
-        }
-        emit('uploading', 'Uploading files', op.relPath, uploadStep());
-        try {
-          const done = await uploadOne(ctx, op.local, parentRef, (delta) => {
-            bytesDone += delta;
-            emit('uploading', 'Uploading files', op.relPath, uploadStep());
-          });
-          receipts.push(done);
-          counters.filesUploaded++;
-          counters.bytesUploaded += op.local.size;
-        } catch (err) {
-          if (isAbortError(err)) throw err;
-          if (backend.isQuotaError(err)) {
-            fail('remote.quotaExceeded', op.relPath, 'destination storage is full');
-            copyFailures++;
-            throw new QuotaExceeded();
-          }
-          fail('upload.failed', op.relPath, describeError(err));
-          copyFailures++;
-        }
-        itemsDone++;
-        uploadsDone++;
-        emit('uploading', 'Uploading files', op.relPath, uploadStep());
-      }
-    });
-    try {
-      await Promise.all(workers);
-    } catch (err) {
-      if (err instanceof QuotaExceeded) {
-        issues.push({ severity: 'error', code: 'run.stoppedQuota', message: 'Run stopped: the destination storage is full. Deletions were not executed.' });
-      } else {
-        throw err;
-      }
-    }
 
-    // ---------------- Verification of uploads
-    if (receipts.length > 0) {
+    // Checks a batch of uploaded files against the local content. A verified file is recorded by
+    // the backend and in the hash cache, so a later run does not have to hash it again.
+    const verifyBatch = async (receipts: Uploaded[]): Promise<void> => {
+      if (receipts.length === 0) return;
       checkCancel();
-      emit('verifying', `Verifying ${receipts.length} uploaded file(s)`, undefined, { done: 0, total: receipts.length });
+      const before = verifiedDone;
+      const step = (d: number): { done: number; total: number } => ({ done: before + d, total: uploads.length });
+      emit('verifying', 'Verifying uploaded files', undefined, step(0));
       const verified = await backend.verifyUploads(
         receipts.map((r) => r.receipt),
         signal,
-        (d, t) => emit('verifying', `Verifying uploaded files (${d}/${t})`, undefined, { done: d, total: t }),
+        (d) => emit('verifying', `Verifying uploaded files (${before + d}/${uploads.length})`, undefined, step(d)),
       );
       for (const r of receipts) {
         const v = verified.get(r.receipt.relPath);
@@ -270,7 +224,74 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
           issues.push({ severity: 'warning', code: 'verify.noHash', relPath: r.local.relPath, message: 'the destination did not provide a content hash after upload; verified by size only' });
         }
       }
+      verifiedDone += receipts.length;
+    };
+
+    emit('uploading', 'Uploading files', undefined, uploadStep());
+    const concurrency = Math.max(1, Math.min(8, options.uploadConcurrency));
+    let next = 0;
+    while (next < uploads.length && !quotaHit) {
+      // One batch: uploaded, then verified, then (when a save is due) recorded for good.
+      let batchEnd = next;
+      let batchBytes = 0;
+      while (batchEnd < uploads.length && batchEnd - next < Math.max(1, options.verifyBatchFiles) && (batchEnd === next || batchBytes + uploads[batchEnd]!.local.size <= options.verifyBatchBytes)) {
+        batchBytes += uploads[batchEnd]!.local.size;
+        batchEnd++;
+      }
+      const end = batchEnd;
+      const receipts: Uploaded[] = [];
+      const workers = Array.from({ length: concurrency }, async () => {
+        for (;;) {
+          checkCancel();
+          if (quotaHit || next >= end) return;
+          const op = uploads[next++]!;
+          if (isBlocked(op.relPath)) {
+            fail('skipped.parentFailed', op.relPath, 'skipped because a parent operation failed');
+            copyFailures++;
+            itemsDone++;
+            uploadsDone++;
+            continue;
+          }
+          const parentRef = folderRefs.get(parentOf(op.relPath));
+          if (!parentRef) {
+            fail('skipped.parentMissing', op.relPath, 'parent folder was not created');
+            copyFailures++;
+            itemsDone++;
+            uploadsDone++;
+            continue;
+          }
+          emit('uploading', 'Uploading files', op.relPath, uploadStep());
+          try {
+            const done = await uploadOne(ctx, op.local, parentRef, (delta) => {
+              bytesDone += delta;
+              emit('uploading', 'Uploading files', op.relPath, uploadStep());
+            });
+            receipts.push(done);
+            counters.filesUploaded++;
+            counters.bytesUploaded += op.local.size;
+          } catch (err) {
+            if (isAbortError(err)) throw err;
+            if (backend.isQuotaError(err)) {
+              fail('remote.quotaExceeded', op.relPath, 'destination storage is full');
+              copyFailures++;
+              quotaHit = true; // the other workers finish their current file and stop
+              return;
+            }
+            fail('upload.failed', op.relPath, describeError(err));
+            copyFailures++;
+          }
+          itemsDone++;
+          uploadsDone++;
+          emit('uploading', 'Uploading files', op.relPath, uploadStep());
+        }
+      });
+      // Every worker has stopped before going on: nothing is uploading while the batch is verified.
+      const stopped = (await Promise.allSettled(workers)).find((w): w is PromiseRejectedResult => w.status === 'rejected');
+      if (stopped) throw stopped.reason;
+      await verifyBatch(receipts);
+      await ctx.checkpoint?.();
     }
+    if (quotaHit) issues.push({ severity: 'error', code: 'run.stoppedQuota', message: 'Run stopped: the destination storage is full. Deletions were not executed.' });
 
     // ---------------- Deletions (only when every copy succeeded)
     const deletes = [...plan.ops.filter((o) => o.type === 'deleteFile'), ...extraDeletes, ...plan.ops.filter((o) => o.type === 'deleteFolder')];
@@ -348,13 +369,6 @@ export async function executePlan(ctx: ExecutorContext): Promise<PairRunResult> 
   return { pairId: pair.id, outcome, startedAt: ctx.startedAt, finishedAt: Date.now(), issues, counters, deletionsExecuted };
 }
 
-class QuotaExceeded extends Error {
-  constructor() {
-    super('quota exceeded');
-    this.name = 'QuotaExceeded';
-  }
-}
-
 /* -------------------------------------------------------------------- */
 
 async function uploadOne(
@@ -362,7 +376,7 @@ async function uploadOne(
   local: LocalEntry,
   parentRef: RemoteRef,
   onBytes: (delta: number) => void,
-): Promise<{ receipt: UploadReceipt; local: LocalEntry; expected: FileHashes; stat: { size: number; mtimeMs: number; ino: number } }> {
+): Promise<Uploaded> {
   const { backend, options, signal } = ctx;
   const abs = sourcePathOf(ctx.local.rootPath, local);
 

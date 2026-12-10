@@ -32,6 +32,12 @@ export interface SftpTarget {
   rootId: string;
   destinationName: string;
   hashCommand: HashCommand;
+  /**
+   * SSH connections used for uploads (1..8, default 1). An SSH server answers the requests of one
+   * connection one at a time, so uploads run in parallel on the remote machine only when each has
+   * its own connection.
+   */
+  connections?: number;
 }
 
 export interface SftpMarker {
@@ -71,6 +77,15 @@ export class SftpBackend implements DestinationBackend {
   private manifestDirty = false;
   private hashingAvailable: boolean;
   private readonly warnings: Issue[] = [];
+  /** Connections opened in addition to `conn`, for uploads only. */
+  private readonly extra: SftpConnection[] = [];
+  private readonly busy = new Set<SftpConnection>();
+  private readonly maxConnections: number;
+  private opening = 0;
+  private openQueue: Promise<unknown> = Promise.resolve();
+  private extraUnavailable = false;
+  /** SFTP paths of the files found by `list` (partial uploads included); undefined before the listing. */
+  private listedFiles: Set<string> | undefined;
 
   constructor(
     private readonly target: SftpTarget,
@@ -80,6 +95,7 @@ export class SftpBackend implements DestinationBackend {
     this.destPath = joinSftp(this.rootPath, target.destinationName);
     this.label = `${target.connection.host}:${toNativePath(this.destPath)}`;
     this.hashingAvailable = target.hashCommand !== 'none';
+    this.maxConnections = Math.max(1, Math.min(8, Math.round(target.connections ?? 1)));
   }
 
   /** Fingerprint presented by the server (for trust-on-first-use persistence). */
@@ -90,6 +106,46 @@ export class SftpBackend implements DestinationBackend {
   private async connection(signal?: AbortSignal): Promise<SftpConnection> {
     if (!this.conn) this.conn = await SftpConnection.connect(this.target.connection, signal);
     return this.conn;
+  }
+
+  /**
+   * A connection for one upload: an idle one, or a new one while fewer than `connections` are open.
+   * When none is free, or the server does not accept another, the upload shares the main connection.
+   */
+  private async lease(signal?: AbortSignal): Promise<{ c: SftpConnection; release: () => void }> {
+    const main = await this.connection(signal);
+    const take = (c: SftpConnection): { c: SftpConnection; release: () => void } => {
+      this.busy.add(c);
+      return { c, release: () => this.busy.delete(c) };
+    };
+    if (!this.busy.has(main)) return take(main);
+    for (let i = this.extra.length - 1; i >= 0; i--) if (this.extra[i]!.closed) this.busy.delete(this.extra.splice(i, 1)[0]!);
+    const idle = this.extra.find((c) => !this.busy.has(c));
+    if (idle) return take(idle);
+    if (!this.extraUnavailable && 1 + this.extra.length + this.opening < this.maxConnections) {
+      this.opening++;
+      try {
+        // One at a time: SSH servers limit the connections that are still authenticating.
+        const opened = this.openQueue.then(() => SftpConnection.connect({ ...this.target.connection, hostKeyFingerprint: main.hostKeyFingerprint }, signal));
+        this.openQueue = opened.catch(() => {});
+        const c = await opened;
+        this.extra.push(c);
+        return take(c);
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        if (!this.extraUnavailable) {
+          this.extraUnavailable = true;
+          this.warnings.push({
+            severity: 'warning',
+            code: 'remote.fewerConnections',
+            message: `the remote machine did not accept connection number ${2 + this.extra.length} (${err instanceof Error ? err.message : String(err)}); uploads continued on ${1 + this.extra.length} connection(s). Lower "Parallel uploads" in Settings to avoid this.`,
+          });
+        }
+      } finally {
+        this.opening--;
+      }
+    }
+    return { c: main, release: () => {} };
   }
 
   /* ------------------------------ identity ------------------------------ */
@@ -148,6 +204,7 @@ export class SftpBackend implements DestinationBackend {
     this.manifest = (await readManifest(c, this.destPath)) ?? { version: 1, files: {} };
     this.manifestDirty = false;
     const entries = new Map<string, RemoteEntry>();
+    const files = new Set<string>();
     const queue: Array<{ path: string; rel: string }> = [{ path: this.destPath, rel: '' }];
     let folders = 0;
     const seenInManifest = new Set<string>();
@@ -172,6 +229,7 @@ export class SftpBackend implements DestinationBackend {
           parentId: dir,
         };
         if (!isDir) {
+          files.add(childPath);
           const m = this.manifest.files[childRel];
           if (m && m.size === attrs.size && m.mtime === attrs.mtime) {
             entry.sha1Hash = m.sha1;
@@ -190,6 +248,7 @@ export class SftpBackend implements DestinationBackend {
         this.manifestDirty = true;
       }
     }
+    this.listedFiles = files;
     return { driveId: `sftp:${this.target.connection.host}`, destinationId: this.destPath, entries, listedAt: Date.now() };
   }
 
@@ -232,32 +291,39 @@ export class SftpBackend implements DestinationBackend {
   }
 
   async uploadFile(parentRef: RemoteRef, local: LocalEntry, abs: string, signal?: AbortSignal, onBytes?: (n: number) => void): Promise<UploadReceipt> {
-    const c = await this.connection(signal);
-    const finalPath = joinSftp(parentRef, local.name);
-    const partPath = finalPath + PART_SUFFIX;
+    const { c, release } = await this.lease(signal);
+    try {
+      const finalPath = joinSftp(parentRef, local.name);
+      const partPath = finalPath + PART_SUFFIX;
+      // What the listing of this run found there. It saves two requests for each new file: looking
+      // for a partial upload, and removing a file that is in the way of the rename.
+      const listed = this.listedFiles;
 
-    // Resume a previous interrupted transfer of the same file when the partial data is plausible.
-    // Only when remote hashing is available: verification then catches a stale partial file.
-    let start = 0;
-    const part = await c.stat(partPath);
-    if (this.hashingAvailable && part && part.isFile() && part.size > 0 && part.size < local.size) start = part.size;
+      // Resume a previous interrupted transfer of the same file when the partial data is plausible.
+      // Only when remote hashing is available: verification then catches a stale partial file.
+      let start = 0;
+      const part = !listed || listed.has(partPath) ? await c.stat(partPath) : undefined;
+      if (this.hashingAvailable && part && part.isFile() && part.size > 0 && part.size < local.size) start = part.size;
 
-    if (local.size > 0) {
-      let written = start;
-      const reader = createReadStream(abs, { start, highWaterMark: 1024 * 1024, signal });
-      reader.on('data', (chunk) => {
-        written += (chunk as Buffer).length;
-        onBytes?.(written);
-      });
-      await c.guard(pipeline(reader, c.createWriteStream(partPath, start)));
-    } else {
-      await c.writeFile(partPath, Buffer.alloc(0));
+      if (local.size > 0) {
+        let written = start;
+        const reader = createReadStream(abs, { start, highWaterMark: 1024 * 1024, signal });
+        reader.on('data', (chunk) => {
+          written += (chunk as Buffer).length;
+          onBytes?.(written);
+        });
+        await c.guard(pipeline(reader, c.createWriteStream(partPath, start)));
+      } else {
+        await c.writeFile(partPath, Buffer.alloc(0));
+      }
+      const mtimeSeconds = Math.floor(local.mtimeMs / 1000);
+      await c.utimes(partPath, mtimeSeconds);
+      await c.renameReplace(partPath, finalPath, listed ? listed.has(finalPath) : undefined);
+      onBytes?.(local.size);
+      return { relPath: local.relPath, size: local.size, ref: finalPath, mtimeSeconds };
+    } finally {
+      release();
     }
-    const mtimeSeconds = Math.floor(local.mtimeMs / 1000);
-    await c.utimes(partPath, mtimeSeconds);
-    await c.renameReplace(partPath, finalPath);
-    onBytes?.(local.size);
-    return { relPath: local.relPath, size: local.size, ref: finalPath };
   }
 
   async verifyUploads(receipts: UploadReceipt[], signal?: AbortSignal, onProgress?: (done: number, total: number) => void): Promise<Map<string, VerifiedHashes>> {
@@ -273,16 +339,32 @@ export class SftpBackend implements DestinationBackend {
         this.hashingUnavailable(err);
       }
     }
+    // The manifest records each file's modification time as the destination stores it. That is the
+    // time set at upload when the destination keeps it exactly, which is checked on two files of the
+    // batch (one with an odd number of seconds: FAT volumes round to two seconds). Otherwise it is
+    // read back file by file.
+    const stats = new Map<UploadReceipt, Stats | undefined>();
+    const first = receipts.find((r) => r.mtimeSeconds !== undefined);
+    const odd = receipts.find((r) => r.mtimeSeconds !== undefined && Math.abs(r.mtimeSeconds) % 2 === 1);
+    let timesKept = first !== undefined;
+    for (const r of new Set([first, odd])) {
+      if (!r) continue;
+      const st = await c.stat(r.ref);
+      stats.set(r, st);
+      if (!st || st.mtime !== r.mtimeSeconds) timesKept = false;
+    }
     let done = 0;
     for (const r of receipts) {
       const h = hashed.get(r.ref);
-      const st: Stats | undefined = h ? undefined : await c.stat(r.ref);
+      let st = stats.get(r);
+      if (!h && !st) st = await c.stat(r.ref);
       const size = h ? h.size : (st?.size ?? -1);
       out.set(r.relPath, { size, sha1Hash: h?.sha1 });
       if (h?.sha1 && size === r.size) {
-        const stat2 = st ?? (await c.stat(r.ref));
-        if (stat2) {
-          this.manifest.files[r.relPath] = { size, mtime: stat2.mtime, sha1: h.sha1 };
+        let mtime = st?.mtime ?? (timesKept ? r.mtimeSeconds : undefined);
+        if (mtime === undefined) mtime = (await c.stat(r.ref))?.mtime;
+        if (mtime !== undefined) {
+          this.manifest.files[r.relPath] = { size, mtime, sha1: h.sha1 };
           this.manifestDirty = true;
         }
       }
@@ -368,6 +450,11 @@ export class SftpBackend implements DestinationBackend {
     this.manifestDirty = false;
   }
 
+  /** Saves the hash manifest while the run is going on (see DestinationBackend.checkpoint). */
+  checkpoint(signal?: AbortSignal): Promise<void> {
+    return this.finalize(signal);
+  }
+
   private hashingUnavailable(err: unknown): void {
     if (!this.hashingAvailable) return;
     this.hashingAvailable = false;
@@ -388,6 +475,8 @@ export class SftpBackend implements DestinationBackend {
   }
 
   async close(): Promise<void> {
+    for (const c of this.extra.splice(0)) await c.close().catch(() => {});
+    this.busy.clear();
     await this.conn?.close();
     this.conn = undefined;
   }
@@ -605,8 +694,15 @@ export async function writeMarker(c: SftpConnection, rootPath: string, id: strin
   return marker;
 }
 
+/**
+ * Upper bound for the manifest file. It holds one row per file (about 190 bytes), so a destination
+ * with hundreds of thousands of files has a manifest of tens of megabytes; the bound only keeps the
+ * text within what a single JavaScript string can hold.
+ */
+const MANIFEST_MAX_BYTES = 400 * 1024 * 1024;
+
 async function readManifest(c: SftpConnection, destPath: string): Promise<Manifest | undefined> {
-  const buf = await c.readFile(joinSftp(destPath, MANIFEST_NAME));
+  const buf = await c.readFile(joinSftp(destPath, MANIFEST_NAME), MANIFEST_MAX_BYTES);
   if (!buf) return undefined;
   try {
     const j = JSON.parse(buf.toString('utf8')) as Manifest;
