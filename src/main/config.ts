@@ -43,8 +43,10 @@ export const DEFAULT_SFTP: SftpSettings = {
  * Version of the persisted configuration.
  * 2: `node_modules` joined the default excluded names; it is added once to a configuration saved
  *    before that (the list stays editable in Settings, and a later removal is respected).
+ * 3: saving the Settings used to turn the excluded name "Icon\r" (the Finder's custom folder icon,
+ *    whose name ends with a carriage return) into "Icon"; it is put back.
  */
-export const CONFIG_VERSION = 2;
+export const CONFIG_VERSION = 3;
 
 /** JSON configuration persisted in the app's user-data folder. Written atomically. */
 export class ConfigStore {
@@ -57,7 +59,9 @@ export class ConfigStore {
       const raw = await fs.readFile(this.file, 'utf8');
       const parsed = JSON.parse(raw) as Partial<PersistedConfig>;
       const settings = { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) };
-      if ((parsed.version ?? 1) < 2 && !settings.excludeNames.includes('node_modules')) settings.excludeNames = [...settings.excludeNames, 'node_modules'];
+      const savedBy = parsed.version ?? 1;
+      if (savedBy < 2 && !settings.excludeNames.includes('node_modules')) settings.excludeNames = [...settings.excludeNames, 'node_modules'];
+      if (savedBy < 3 && !settings.excludeNames.includes('Icon\r')) settings.excludeNames = settings.excludeNames.map((n) => (n === 'Icon' ? 'Icon\r' : n));
       this.data = {
         version: CONFIG_VERSION,
         settings,

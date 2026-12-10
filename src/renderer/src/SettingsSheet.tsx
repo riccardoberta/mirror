@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { excludeNamesToText, textToExcludeNames } from '@shared/excludeNames';
 import type { AppState, RootCandidate } from '@shared/ipc';
 import { Banner, Field, Sheet, Toggle } from './common';
 import { RemoteDiskForm } from './RemoteDiskForm';
@@ -14,7 +15,7 @@ export function SettingsSheet({ state, onClose, onError }: Props) {
   const s = state.settings;
   const [clientId, setClientId] = useState(s.clientId);
   const [tenant, setTenant] = useState(s.tenant);
-  const [excludeNames, setExcludeNames] = useState(s.excludeNames.join('\n'));
+  const [excludeNames, setExcludeNames] = useState(excludeNamesToText(s.excludeNames));
   const [excludePrefixes, setExcludePrefixes] = useState(s.excludePrefixes.join('\n'));
   const [concurrency, setConcurrency] = useState(s.uploadConcurrency);
   const [allowEmpty, setAllowEmpty] = useState(s.allowEmptySourceToWipeDestination);
@@ -53,7 +54,7 @@ export function SettingsSheet({ state, onClose, onError }: Props) {
         window.mirror.updateSettings({
           clientId: clientId.trim(),
           tenant: tenant.trim() || 'organizations',
-          excludeNames: excludeNames.split('\n').map((x) => x.replace(/\r$/, '')).filter(Boolean),
+          excludeNames: textToExcludeNames(excludeNames),
           excludePrefixes: excludePrefixes.split('\n').map((x) => x.trim()).filter(Boolean),
           uploadConcurrency: concurrency,
           allowEmptySourceToWipeDestination: allowEmpty,
@@ -167,7 +168,7 @@ export function SettingsSheet({ state, onClose, onError }: Props) {
       <section>
         <h2>Mirror behaviour</h2>
         <div className="fields">
-          <Field label="Excluded names (one per line, exact match)" hint="Items with these names are not mirrored and are removed from destinations.">
+          <Field label="Excluded names (one per line, exact match)" hint={'Items with these names are not mirrored and are removed from destinations. "Icon\\r" is the file where the Finder keeps the custom icon of a folder: its name ends with a carriage return, written here as \\r.'}>
             <textarea value={excludeNames} onChange={(e) => setExcludeNames(e.target.value)} spellCheck={false} />
           </Field>
           <Field label="Excluded name prefixes (one per line)" hint='"._" skips AppleDouble resource-fork files.'>
