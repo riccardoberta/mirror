@@ -19,6 +19,7 @@ export function SettingsSheet({ state, onClose, onError }: Props) {
   const [excludePrefixes, setExcludePrefixes] = useState(s.excludePrefixes.join('\n'));
   const [concurrency, setConcurrency] = useState(s.uploadConcurrency);
   const [allowEmpty, setAllowEmpty] = useState(s.allowEmptySourceToWipeDestination);
+  const [skipDerived, setSkipDerived] = useState(s.skipDerivedFolders);
   const [busy, setBusy] = useState(false);
   const [changingRoot, setChangingRoot] = useState(false);
   const [candidates, setCandidates] = useState<RootCandidate[] | undefined>();
@@ -58,6 +59,7 @@ export function SettingsSheet({ state, onClose, onError }: Props) {
           excludePrefixes: excludePrefixes.split('\n').map((x) => x.trim()).filter(Boolean),
           uploadConcurrency: concurrency,
           allowEmptySourceToWipeDestination: allowEmpty,
+          skipDerivedFolders: skipDerived,
         }),
       true,
     );
@@ -174,6 +176,16 @@ export function SettingsSheet({ state, onClose, onError }: Props) {
           <Field label="Excluded name prefixes (one per line)" hint='"._" skips AppleDouble resource-fork files.'>
             <textarea value={excludePrefixes} onChange={(e) => setExcludePrefixes(e.target.value)} spellCheck={false} />
           </Field>
+        </div>
+        <div className="row between" style={{ marginTop: 12 }}>
+          <div>
+            <div>Leave out build output and downloaded libraries</div>
+            <div className="muted small">
+              On by default: Python environments, cache folders, and folders such as "dist" or "build" that the project's own .gitignore ignores are not mirrored
+              and are removed from destinations. A folder that merely has such a name is kept.
+            </div>
+          </div>
+          <Toggle on={skipDerived} onChange={setSkipDerived} label="Leave out build output and downloaded libraries" />
         </div>
         <div className="row between" style={{ marginTop: 12 }}>
           <div>

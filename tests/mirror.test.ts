@@ -376,10 +376,21 @@ describe('safety boundaries (simulated Graph)', () => {
     const pair = await h.pair(src);
     h.fake.put(destId(pair), 'link.txt', 'remote copy of link');
     await fs.symlink(path.join(src, 'target.txt'), path.join(src, 'link.txt'));
+    h.fake.put(destId(pair), 'stale.txt', 'gone from the Mac');
     const res = await h.run([pair]);
-    expect(res.outcome).toBe('incomplete');
+    // A link is a warning: the run is complete, and the rest of the folder is mirrored as usual.
+    expect(res.outcome).toBe('completedWithWarnings');
+    expect(res.pairs[0]?.issues.every((i) => i.severity === 'warning')).toBe(true);
     expect(res.pairs[0]?.issues.map((i) => i.code)).toEqual(expect.arrayContaining(['local.symlink', 'remote.protected']));
     expect(h.fake.childByName(destId(pair), 'link.txt')?.content.toString()).toBe('remote copy of link');
+    expect(h.fake.childByName(destId(pair), 'stale.txt')).toBeUndefined();
+    expect(h.fake.childByName(destId(pair), 'ok.txt')).toBeDefined();
+
+    // An item the destination cannot store is still an error.
+    await fs.writeFile(path.join(src, 'NUL.txt'), 'n');
+    const again = await h.run([pair]);
+    expect(again.outcome).toBe('incomplete');
+    expect(again.pairs[0]?.issues.filter((i) => i.severity === 'error').map((i) => i.code)).toEqual(['local.invalidName']);
   });
 
   it('removing a pair from the configuration does not delete its cloud copy (nothing references it)', async () => {

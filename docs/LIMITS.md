@@ -21,11 +21,11 @@ corresponding path on OneDrive (if any) is **protected**: Mirror neither uploads
 
 | Local item | Handling |
 |---|---|
-| Symbolic links (files or folders) | Not followed, not uploaded (`local.symlink`). Links pointing outside the source are therefore never traversed. Aliases (Finder) are regular files and are uploaded as the small alias file they are. |
-| Sockets, FIFOs, devices | `local.special`. |
+| Symbolic links (files or folders) | Not followed, not uploaded. Reported as a warning (`local.symlink`): the run still ends "Completed with warnings". Links pointing outside the source are therefore never traversed. Aliases (Finder) are regular files and are uploaded as the small alias file they are. |
+| Sockets, FIFOs, devices | Not mirrored. Reported as a warning (`local.special`). |
 | Names containing `" * : < > ? \ |` | Mirrored. At the destination each of these characters is stored as its full-width look-alike (`＂ ＊ ： ＜ ＞ ？ ＼ ｜`); the local file is never renamed. The substitution is one-way: items are matched by their destination name, nothing is converted back. |
 | Office lock files: files whose name starts with `~$` | Always skipped, like the excluded names (not reported). A *folder* starting with `~$` is `local.invalidName`. |
-| Names with control characters, names ending with `.`, with leading/trailing spaces, longer than 255 chars, reserved names (`CON`, `PRN`, `AUX`, `NUL`, `COM0–9`, `LPT0–9`, `.lock`, `desktop.ini`), names containing `_vti_` | `local.invalidName`. Folders with invalid names are not descended into. |
+| Names with control characters, names ending with `.`, with leading/trailing spaces, longer than 255 chars, reserved names (`CON`, `PRN`, `AUX`, `NUL`, `COM0–9`, `LPT0–9`); on OneDrive only, also `.lock`, `desktop.ini` and names containing `_vti_` | `local.invalidName`. Folders with invalid names are not descended into. |
 | Two siblings whose names differ only by case or Unicode normalization (`Report.pdf` / `report.pdf`, `Café` NFC / NFD), or that become equal after the substitution above (`a?.txt` / `a？.txt`) | The destination cannot hold both: `local.caseCollision`; **both** items (and their subtrees) are left out and their remote paths protected. |
 | Full path at the destination longer than the limit: 400 characters on OneDrive; on a Windows remote disk 240, or 4000 when the machine accepts long paths | `local.pathTooLong`. |
 | iCloud "evicted" placeholders (`.name.icloud`) | `local.cloudPlaceholder` — download the file locally first. Files that are *dataless* in other ways (zero allocated blocks) are read normally; reading triggers the system's on-demand download, and a read failure is reported. |
@@ -46,6 +46,31 @@ are not part of the source, so a copy of them at the destination is removed. Oth
 `node_modules` folders (dependencies that `npm install` downloads again, typically tens of thousands
 of small files) joined the list later: it is added once to a configuration saved before that. Remove
 the name in Settings to mirror them.
+
+## Build output and downloaded libraries (Settings, on by default)
+
+What a tool makes or downloads again is not worth a place in a backup, and it is most of the files of
+a folder of projects. With **Leave out build output and downloaded libraries** on, these folders are
+treated like the excluded names: not mirrored, and removed from the destination if they are there.
+Nothing is ever changed on the Mac.
+
+| Left out | How it is recognised |
+|---|---|
+| Dependencies of Node.js | The name `node_modules` (in the excluded names). |
+| Compiled Python and tool caches | The names `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `.dart_tool`, `.gradle`, `.nyc_output`, `.parcel-cache`, `.turbo`, `.next`, `.nuxt`, `.svelte-kit`, `.angular`, `DerivedData` (in the excluded names, editable). |
+| Python virtual environments | Any folder that contains `pyvenv.cfg`, whatever its name. |
+| Cache folders | Any folder that contains a valid `CACHEDIR.TAG`; a folder named `cache` or `.cache` that Git ignores. |
+| Build output | A folder named `dist`, `build`, `out`, `release`, `target`, `bin`, `obj`, `coverage`, `vendor`, `Pods`, `Debug`, `Release`, `.build` or `_build`, when **both** hold: the `.gitignore` of its repository ignores it, and it sits next to a project file (`package.json`, `pyproject.toml`, `requirements.txt`, `Cargo.toml`, `pom.xml`, `build.gradle`, `pubspec.yaml`, `CMakeLists.txt`, `Makefile`, `go.mod`, `*.spec`, `*.xcodeproj`, …). |
+
+A name alone is never enough for the last group: a `build` folder that holds the icons of an app and
+is not ignored by Git is mirrored, and so is a `dist` folder outside a Git repository. What Git
+ignores is not left out either unless it has one of these names: data, models, `.env` files and other
+things that are only on the Mac stay in the mirror.
+
+Rules read: the `.gitignore` files of the repository (nested ones included) and `.git/info/exclude`.
+The user's global ignore file is not read. The log of each run lists the folders left out and why.
+Whole tools that were downloaded, such as an SDK cloned from GitHub, are not recognised: to leave one
+out, add its folder name to the excluded names.
 
 ## macOS metadata that is lost
 
@@ -96,7 +121,8 @@ name, or changing a root never deletes the old destination folder.
 
 ## Remote disk specifics
 
-- Names follow the Windows/NTFS rules (same substituted characters and reserved names as OneDrive);
+- Names follow the Windows/NTFS rules (same substituted characters and device names as OneDrive; the
+  names that only OneDrive refuses, `.lock`, `desktop.ini` and names with `_vti_`, are copied);
   NTFS is case-insensitive (case collisions are reported like on OneDrive).
 - Full paths on Windows are limited to 240 characters by default. When a source contains longer
   paths, Mirror checks whether the remote machine accepts them (it creates and removes a test folder

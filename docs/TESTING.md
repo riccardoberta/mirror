@@ -36,6 +36,7 @@ Local folders are real temporary directories. These tests were executed during d
 | Local changes during the run | local changes during the run… |
 | Cancellation | cancellation stops the run… |
 | Quota exhausted | quota exhaustion… |
+| Build output and downloaded libraries left out | `gitIgnore.test.ts` (checked against the real `git`), `scanner.test.ts`, `sftp.test.ts` |
 | Symlinks / invalid names / case collisions | `scanner.test.ts`, planner › protected paths, e2e symlink |
 | Forbidden characters stored under substituted names (stable across runs, updates, deletions); Office lock files skipped | `names.test.ts`, `scanner.test.ts`, `mirror.test.ts` › names the destination cannot store, `sftp.test.ts` |
 | Remote disk: paths over 260 characters (machine accepts them / refuses them / cannot hash them), test folder cleaned up, no test when not needed | `sftp.test.ts` › long paths |

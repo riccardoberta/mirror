@@ -56,6 +56,8 @@ export interface LocalInventory {
   problems: LocalProblem[];
   /** Source paths excluded by the name filters (e.g. .DS_Store) or as Office lock files ("~$…"). Informational only. */
   excluded: RelPath[];
+  /** Folders left out because a tool makes them again (also listed in `excluded`), with the reason. */
+  derived: { relPath: RelPath; reason: string }[];
   scannedAt: number;
 }
 
@@ -229,6 +231,13 @@ export interface EngineOptions {
    * that appear as empty directories.
    */
   allowEmptySourceToWipeDestination: boolean;
+  /**
+   * Leave out the folders that tools make again: Python virtual environments, cache folders marked
+   * with CACHEDIR.TAG, and folders with a typical output name (`dist`, `build`, …) that the
+   * `.gitignore` of their repository ignores. Like the excluded names, they are not mirrored and
+   * their copies at the destination are removed.
+   */
+  skipDerivedFolders: boolean;
   /** Parallel uploads (1..8). */
   uploadConcurrency: number;
   /** Files at or above this size use resumable upload sessions. */
@@ -251,6 +260,28 @@ export interface EngineOptions {
   checkpointIntervalMs: number;
 }
 
+/**
+ * Folders that only a tool writes, under a name nobody else uses: compiled Python, the caches of
+ * test runners, linters and bundlers, the packages and output of Dart, Gradle and Xcode.
+ */
+export const DERIVED_EXCLUDE_NAMES = [
+  '__pycache__',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+  '.tox',
+  '.dart_tool',
+  '.gradle',
+  '.nyc_output',
+  '.parcel-cache',
+  '.turbo',
+  '.next',
+  '.nuxt',
+  '.svelte-kit',
+  '.angular',
+  'DerivedData',
+];
+
 export const DEFAULT_EXCLUDE_NAMES = [
   '.DS_Store',
   '.localized',
@@ -266,6 +297,7 @@ export const DEFAULT_EXCLUDE_NAMES = [
   'Thumbs.db',
   // Dependencies that the package manager downloads again: tens of thousands of small files.
   'node_modules',
+  ...DERIVED_EXCLUDE_NAMES,
 ];
 
 export const DEFAULT_EXCLUDE_PREFIXES = ['._'];
@@ -274,6 +306,7 @@ export const DEFAULT_ENGINE_OPTIONS: EngineOptions = {
   excludeNames: DEFAULT_EXCLUDE_NAMES,
   excludePrefixes: DEFAULT_EXCLUDE_PREFIXES,
   allowEmptySourceToWipeDestination: false,
+  skipDerivedFolders: true,
   uploadConcurrency: 3,
   largeFileThreshold: 4 * 1024 * 1024,
   uploadChunkSize: 32 * 320 * 1024, // 10 MiB

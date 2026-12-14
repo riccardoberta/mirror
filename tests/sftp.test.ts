@@ -90,6 +90,47 @@ describe('path helpers', () => {
 });
 
 describe('SFTP mirror (simulated Windows OpenSSH)', () => {
+  it('removes build output and downloaded libraries already at the destination, and keeps the sources', async () => {
+    const src = await makeTempDir({
+      'app/.git/HEAD': 'ref: refs/heads/main',
+      'app/.gitignore': 'dist/\n',
+      'app/package.json': '{}',
+      'app/src/main.ts': 'm',
+      'app/build/icon.png': 'icon',
+      'app/dist/app.dmg': 'big',
+      'app/.venv/pyvenv.cfg': 'home = /usr/bin',
+      'app/.venv/lib/site.py': 's',
+      'app/__pycache__/m.pyc': 'c',
+    });
+    const pair = await pairFor(src, 'Docs');
+    // Copied by a version that did not leave them out.
+    const first = await run([pair], { skipDerivedFolders: false, excludeNames: ['.DS_Store'] });
+    expect(first.outcome, JSON.stringify(first.pairs[0]?.issues)).toBe('completed');
+    expect(server.tree(dest('Docs'))).toMatchObject({ 'app/dist/app.dmg': 'big', 'app/.venv/lib/site.py': 's', 'app/__pycache__/m.pyc': 'c' });
+
+    const res = await run([pair]);
+    expect(res.outcome, JSON.stringify(res.pairs[0]?.issues)).toBe('completed');
+    expect(res.pairs[0]?.counters).toMatchObject({ filesUploaded: 0, filesDeleted: 4 });
+    const left = Object.keys(server.tree(dest('Docs'))).filter((k) => !k.startsWith('.mirror-')).sort();
+    expect(left).toEqual(['app', 'app/.git', 'app/.git/HEAD', 'app/.gitignore', 'app/build', 'app/build/icon.png', 'app/package.json', 'app/src', 'app/src/main.ts']);
+    // The Mac is not touched.
+    expect((await fs.readFile(path.join(src, 'app/dist/app.dmg'), 'utf8'))).toBe('big');
+    expect((await fs.stat(path.join(src, 'app/.venv/lib/site.py'))).isFile()).toBe(true);
+  });
+
+  it('copies names that only OneDrive refuses (".lock", "_vti_"), and still reports Windows device names', async () => {
+    const src = await makeTempDir({ 'proj/.venv/.lock': '', 'proj/a_vti_b.txt': 'v', 'ok.txt': 'ok' });
+    const pair = await pairFor(src, 'Docs');
+    const res = await run([pair]);
+    expect(res.outcome, JSON.stringify(res.pairs[0]?.issues)).toBe('completed');
+    expect(server.tree(dest('Docs'))).toMatchObject({ 'proj/.venv/.lock': '', 'proj/a_vti_b.txt': 'v', 'ok.txt': 'ok' });
+
+    await fs.writeFile(path.join(src, 'NUL.txt'), 'n');
+    const again = await run([pair]);
+    expect(again.outcome).toBe('incomplete');
+    expect(again.pairs[0]?.issues.filter((i) => i.severity === 'error').map((i) => `${i.code} ${i.relPath}`)).toEqual(['local.invalidName NUL.txt']);
+  });
+
   it('first copy: folders (incl. empty), files, large file, manifest, mtimes; sentinels untouched', async () => {
     const big = Buffer.alloc(3 * 1024 * 1024 + 11, 7);
     const src = await makeTempDir({ 'a.txt': 'A', 'docs/b.txt': 'BB', 'docs/deep/c.txt': 'CCC', empty: null });

@@ -1,20 +1,19 @@
 /**
- * OneDrive / SharePoint file-name rules (Microsoft: "Restrictions and limitations in OneDrive and SharePoint").
+ * File-name rules of the destinations. OneDrive / SharePoint: Microsoft, "Restrictions and limitations
+ * in OneDrive and SharePoint". A Windows disk (the remote disk) shares most of them, but not the ones
+ * that only exist for OneDrive and SharePoint: see `NameRules`.
  * We validate names before planning so that unsupported items are reported, never silently skipped.
  */
 
+/**
+ * Which destination the names are for. `windows` is a disk with Windows rules (the remote disk): it
+ * takes `.lock`, `desktop.ini`, names with `_vti_` and names starting with `~$`, which only OneDrive
+ * and SharePoint refuse.
+ */
+export type NameRules = 'onedrive' | 'windows';
+
 // eslint-disable-next-line no-control-regex
 const INVALID_CHARS = /["*:<>?/\\|\u0000-\u001f\u007f]/;
-const RESERVED = new Set([
-  '.lock',
-  'CON',
-  'PRN',
-  'AUX',
-  'NUL',
-  'COM0', 'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
-  'LPT0', 'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
-  'desktop.ini',
-]);
 
 /**
  * Characters that OneDrive and Windows (NTFS/Win32) refuse in a file name but macOS allows, with the
@@ -50,7 +49,8 @@ export interface NameValidation {
   reason?: string;
 }
 
-export function validateOneDriveName(name: string): NameValidation {
+/** Checks a name against the rules of the destination (OneDrive when not said otherwise). */
+export function validateName(name: string, rules: NameRules = 'onedrive'): NameValidation {
   if (name.length === 0) return { ok: false, reason: 'empty name' };
   if (name === '.' || name === '..') return { ok: false, reason: 'reserved name' };
   if (name.length > 255) return { ok: false, reason: 'name longer than 255 characters' };
@@ -58,13 +58,20 @@ export function validateOneDriveName(name: string): NameValidation {
   if (m) return { ok: false, reason: `contains forbidden character ${describeChar(m[0])}` };
   if (name !== name.trim()) return { ok: false, reason: 'leading or trailing whitespace' };
   if (name.endsWith('.')) return { ok: false, reason: 'ends with a period' };
-  if (name.startsWith('~$')) return { ok: false, reason: 'starts with "~$" (Office temporary file)' };
+  // Device names, with or without an extension: refused by Windows, and so by OneDrive.
   const stem = (name.split('.')[0] ?? '').toUpperCase();
-  if (RESERVED.has(name) || name.toLowerCase() === 'desktop.ini' || /^(CON|PRN|AUX|NUL|COM\d|LPT\d)$/.test(stem)) {
-    return { ok: false, reason: 'reserved name' };
-  }
+  if (/^(CON|PRN|AUX|NUL|COM\d|LPT\d)$/.test(stem)) return { ok: false, reason: 'reserved name' };
+  if (rules === 'windows') return { ok: true };
+  // OneDrive and SharePoint only.
+  if (name.startsWith('~$')) return { ok: false, reason: 'starts with "~$" (Office temporary file)' };
+  if (name === '.lock' || name.toLowerCase() === 'desktop.ini') return { ok: false, reason: 'reserved name on OneDrive' };
   if (name.includes('_vti_')) return { ok: false, reason: 'contains "_vti_"' };
   return { ok: true };
+}
+
+/** The OneDrive rules: also used for the names of destination folders, whatever the destination. */
+export function validateOneDriveName(name: string): NameValidation {
+  return validateName(name, 'onedrive');
 }
 
 function describeChar(c: string): string {

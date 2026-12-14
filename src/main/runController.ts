@@ -73,6 +73,7 @@ export class RunController {
       excludeNames: config.settings.excludeNames,
       excludePrefixes: config.settings.excludePrefixes,
       allowEmptySourceToWipeDestination: config.settings.allowEmptySourceToWipeDestination,
+      skipDerivedFolders: config.settings.skipDerivedFolders,
       uploadConcurrency: config.settings.uploadConcurrency,
     };
 
@@ -148,6 +149,8 @@ export function summarize(result: RunResult, specs: PairSpec[]): RunSummary {
   const errors = issues.filter((i) => i.severity === 'error').length;
   const parts = [`${up} uploaded`, `${del} removed`, `${unchanged} unchanged`];
   if (errors) parts.push(`${errors} error${errors === 1 ? '' : 's'}`);
+  const warnings = issues.length - errors;
+  if (warnings) parts.push(`${warnings} warning${warnings === 1 ? '' : 's'}`);
   return { startedAt: result.startedAt, finishedAt: result.finishedAt, outcome: result.outcome, summary: parts.join(' · '), issues, pairs };
 }
 

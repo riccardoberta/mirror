@@ -50,7 +50,8 @@ describe('configuration saved by an earlier version', () => {
 
   it('gets node_modules added once to its excluded names', async () => {
     const c = await load({ version: 1, settings: { excludeNames: ['.DS_Store', 'Thumbs.db'] }, pairs: [] });
-    expect(c.settings.excludeNames).toEqual(['.DS_Store', 'Thumbs.db', 'node_modules']);
+    expect(c.settings.excludeNames.slice(0, 3)).toEqual(['.DS_Store', 'Thumbs.db', 'node_modules']);
+    expect(c.settings.excludeNames.filter((n) => n === 'node_modules')).toHaveLength(1);
     expect(c.version).toBe(CONFIG_VERSION);
   });
 
@@ -61,10 +62,22 @@ describe('configuration saved by an earlier version', () => {
 
   it('gets back the Finder icon file that saving the Settings had turned into "Icon"', async () => {
     const c = await load({ version: 2, settings: { excludeNames: ['.DS_Store', 'Icon', 'node_modules'] }, pairs: [] });
-    expect(c.settings.excludeNames).toEqual(['.DS_Store', 'Icon\r', 'node_modules']);
+    expect(c.settings.excludeNames.slice(0, 3)).toEqual(['.DS_Store', 'Icon\r', 'node_modules']);
     // Left alone when both are listed, and in a configuration saved by this version.
-    expect((await load({ version: 2, settings: { excludeNames: ['Icon', 'Icon\r'] }, pairs: [] })).settings.excludeNames).toEqual(['Icon', 'Icon\r']);
+    expect((await load({ version: 2, settings: { excludeNames: ['Icon', 'Icon\r'] }, pairs: [] })).settings.excludeNames.slice(0, 2)).toEqual(['Icon', 'Icon\r']);
     expect((await load({ version: CONFIG_VERSION, settings: { excludeNames: ['Icon'] }, pairs: [] })).settings.excludeNames).toEqual(['Icon']);
+  });
+
+  it('adds the folders that only tools write to a configuration saved before they were excluded, once', async () => {
+    const c = await load({ version: 3, settings: { excludeNames: ['.DS_Store', 'node_modules', '.gradle'] }, pairs: [] });
+    expect(c.settings.excludeNames.slice(0, 3)).toEqual(['.DS_Store', 'node_modules', '.gradle']);
+    for (const n of ['__pycache__', '.pytest_cache', '.dart_tool', 'DerivedData']) expect(c.settings.excludeNames).toContain(n);
+    expect(c.settings.excludeNames.filter((n) => n === '.gradle')).toHaveLength(1);
+    expect(c.settings.skipDerivedFolders).toBe(true);
+    // A later removal by the user is respected.
+    const later = await load({ version: CONFIG_VERSION, settings: { excludeNames: ['.DS_Store'], skipDerivedFolders: false }, pairs: [] });
+    expect(later.settings.excludeNames).toEqual(['.DS_Store']);
+    expect(later.settings.skipDerivedFolders).toBe(false);
   });
 
   it('excludes node_modules in a new configuration', () => {

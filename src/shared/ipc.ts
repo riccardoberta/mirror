@@ -14,6 +14,8 @@ export interface AppSettings {
   excludeNames: string[];
   excludePrefixes: string[];
   allowEmptySourceToWipeDestination: boolean;
+  /** Leave out build output and downloaded libraries (see EngineOptions.skipDerivedFolders). */
+  skipDerivedFolders: boolean;
   uploadConcurrency: number;
 }
 

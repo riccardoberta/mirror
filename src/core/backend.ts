@@ -10,6 +10,7 @@
  *    since the inventory (eTag on OneDrive, size+mtime on SFTP), never deleting blindly;
  *  - `deleteFolder` refuses a non-empty folder ('notEmpty').
  */
+import type { NameRules } from './names.js';
 import type { Issue, LocalEntry, RemoteEntry, RemoteInventory } from './types.js';
 
 /** Opaque reference to a remote folder: a driveItem id on OneDrive, an absolute path on SFTP. */
@@ -28,6 +29,8 @@ export interface DestinationInfo {
   extendPathLimit?(signal?: AbortSignal): Promise<{ maxPathLength: number; note?: string }>;
   /** Which content hash the destination exposes natively. */
   hashAlgorithm: 'quickXorHash' | 'sha1Hash' | 'none';
+  /** Name rules of this destination; OneDrive's when omitted. */
+  nameRules?: NameRules;
 }
 
 export interface UploadReceipt {

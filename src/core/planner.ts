@@ -105,8 +105,11 @@ export function buildPlan(input: PlannerInput): PlannerOutput {
       if (i < 0) break;
       cur = cur.slice(0, i);
     }
+    // Links, sockets and the like are not files with content of their own, and nothing short of
+    // changing the source makes them go away: a note, not a failure. Everything else is something
+    // the user's data is missing at the destination.
     issues.push({
-      severity: 'error',
+      severity: p.kind === 'symlink' || p.kind === 'special' ? 'warning' : 'error',
       code: `local.${p.kind}`,
       relPath: p.sourceRelPath ?? p.relPath,
       message: `${p.detail} — not mirrored; any item at this path at the destination is left untouched`,

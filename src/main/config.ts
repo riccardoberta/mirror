@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { DEFAULT_EXCLUDE_NAMES, DEFAULT_EXCLUDE_PREFIXES } from '../core/types.js';
+import { DEFAULT_EXCLUDE_NAMES, DEFAULT_EXCLUDE_PREFIXES, DERIVED_EXCLUDE_NAMES } from '../core/types.js';
 import type { Acknowledgement, AccountInfo, AppSettings, PairConfig, RootFolderInfo, RunSummary, SftpSettings } from '../shared/ipc.js';
 
 export interface PersistedSftp extends SftpSettings {
@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   excludeNames: DEFAULT_EXCLUDE_NAMES,
   excludePrefixes: DEFAULT_EXCLUDE_PREFIXES,
   allowEmptySourceToWipeDestination: false,
+  skipDerivedFolders: true,
   uploadConcurrency: 3,
 };
 
@@ -45,8 +46,10 @@ export const DEFAULT_SFTP: SftpSettings = {
  *    before that (the list stays editable in Settings, and a later removal is respected).
  * 3: saving the Settings used to turn the excluded name "Icon\r" (the Finder's custom folder icon,
  *    whose name ends with a carriage return) into "Icon"; it is put back.
+ * 4: the folders that only tools write (`__pycache__`, `.dart_tool`, …) joined the default excluded
+ *    names; like `node_modules`, they are added once to a configuration saved before that.
  */
-export const CONFIG_VERSION = 3;
+export const CONFIG_VERSION = 4;
 
 /** JSON configuration persisted in the app's user-data folder. Written atomically. */
 export class ConfigStore {
@@ -61,6 +64,7 @@ export class ConfigStore {
       const settings = { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) };
       const savedBy = parsed.version ?? 1;
       if (savedBy < 2 && !settings.excludeNames.includes('node_modules')) settings.excludeNames = [...settings.excludeNames, 'node_modules'];
+      if (savedBy < 4) settings.excludeNames = [...settings.excludeNames, ...DERIVED_EXCLUDE_NAMES.filter((n) => !settings.excludeNames.includes(n))];
       if (savedBy < 3 && !settings.excludeNames.includes('Icon\r')) settings.excludeNames = settings.excludeNames.map((n) => (n === 'Icon' ? 'Icon\r' : n));
       this.data = {
         version: CONFIG_VERSION,

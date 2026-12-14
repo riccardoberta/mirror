@@ -156,7 +156,8 @@ server answers the requests of one connection one at a time.
 
 ## Limits specific to the remote disk
 
-- Windows file names: the same rules as OneDrive. The characters `" * : < > ? \ |` are stored as
+- Windows file names: the rules of OneDrive, minus the few that only OneDrive has (`.lock`,
+  `desktop.ini` and names with `_vti_` are copied). The characters `" * : < > ? \ |` are stored as
   their full-width look-alikes (`＂ ＊ ： ＜ ＞ ？ ＼ ｜`), so the names on the disk differ slightly from
   the ones on the Mac; reserved names and names with trailing dots or spaces are reported.
 - Paths over 260 characters: Windows refuses them unless the machine supports long paths. Mirror

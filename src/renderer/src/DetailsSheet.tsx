@@ -31,11 +31,18 @@ export function DetailsSheet({ state, onClose }: { state: AppState; onClose: () 
                 · {formatDate(run.startedAt)} → {formatDate(run.finishedAt)} · {run.summary}
               </span>
             </div>
-            {run.outcome !== 'completed' && (
+            {run.outcome === 'completedWithWarnings' ? (
               <p className="small muted">
-                A run is reported as completed only when every enabled folder was mirrored and verified with no errors. Items listed below were not mirrored;
-                nothing was deleted at the destination for pairs that were skipped.
+                Every enabled folder was mirrored and verified. The warnings below need no action: they list what is not a file with content of its own, such as
+                symbolic links, and other notes.
               </p>
+            ) : (
+              run.outcome !== 'completed' && (
+                <p className="small muted">
+                  A run is reported as completed only when every enabled folder was mirrored and verified with no errors. Items listed below were not mirrored;
+                  nothing was deleted at the destination for pairs that were skipped.
+                </p>
+              )
             )}
           </section>
           <section>
@@ -57,7 +64,8 @@ export function DetailsSheet({ state, onClose }: { state: AppState; onClose: () 
             {run.issues.length === 0 ? (
               <p className="muted small">None.</p>
             ) : (
-              run.issues.map((i, idx) => (
+              // Errors first: they are the ones that need attention.
+              [...run.issues].sort((a, b) => Number(a.severity !== 'error') - Number(b.severity !== 'error')).map((i, idx) => (
                 <div key={idx} className="issue">
                   <Dot tone={i.severity === 'error' ? 'err' : 'warn'} />
                   <div className="small">

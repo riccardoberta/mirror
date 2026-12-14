@@ -61,6 +61,15 @@ describe('scanLocal', () => {
     expect(inv.problems.filter((p) => p.kind === 'invalidName').map((p) => p.relPath).sort()).toEqual(['CON', 'aux', 'ends with a period.', '~$folder']);
   });
 
+  it('applies the name rules of the destination: a Windows disk takes what only OneDrive refuses', async () => {
+    const dir = await makeTempDir({ '.venv/.lock': '', 'a_vti_b.txt': 'v', '~$folder/f.txt': 'f', 'CON': 'c', 'ends with a period.': 'x', 'ok.txt': 'z' });
+    const onedrive = await scanLocal(dir, opts());
+    expect(onedrive.problems.map((p) => p.relPath).sort()).toEqual(['.venv/.lock', 'CON', 'a_vti_b.txt', 'ends with a period.', '~$folder']);
+    const windows = await scanLocal(dir, { ...opts(), nameRules: 'windows' });
+    expect(windows.problems.map((p) => p.relPath).sort()).toEqual(['CON', 'ends with a period.']);
+    expect([...windows.entries.keys()].sort()).toEqual(['.venv', '.venv/.lock', 'a_vti_b.txt', 'ok.txt', '~$folder', '~$folder/f.txt']);
+  });
+
   it('gives items with forbidden characters a substituted name at the destination, and keeps the path on disk', async () => {
     const dir = await makeTempDir({
       'Gestione Domande | Servizi Online.webloc': 'link',
@@ -148,5 +157,93 @@ describe('scanLocal', () => {
     const ac = new AbortController();
     ac.abort();
     await expect(scanLocal(dir, { ...opts(), signal: ac.signal })).rejects.toMatchObject({ code: 'cancelled' });
+  });
+});
+
+describe('scanLocal: build output and downloaded libraries', () => {
+  const derivedOpts = (on = true) => ({ ...scanOptionsFrom({ ...DEFAULT_ENGINE_OPTIONS, skipDerivedFolders: on }, 10) });
+  const files = (inv: Awaited<ReturnType<typeof scanLocal>>): string[] => [...inv.entries.values()].filter((e) => e.kind === 'file').map((e) => e.relPath).sort();
+
+  it('leaves out a Python environment whatever its name, and a folder marked as a cache', async () => {
+    const dir = await makeTempDir({
+      'proj/app.py': 'a',
+      'proj/.venv/pyvenv.cfg': 'home = /usr/bin',
+      'proj/.venv/lib/site.py': 's',
+      'proj/my-env/pyvenv.cfg': 'home = /usr/bin',
+      'proj/my-env/bin/activate': 'x',
+      'proj/.some_cache/CACHEDIR.TAG': 'Signature: 8a477f597d28d172789f06886806bc55\n# cache',
+      'proj/.some_cache/data': 'd',
+      'proj/notes/CACHEDIR.TAG': 'my own notes about caches',
+      'proj/notes/n.txt': 'n',
+    });
+    const inv = await scanLocal(dir, derivedOpts());
+    expect(files(inv)).toEqual(['proj/app.py', 'proj/notes/CACHEDIR.TAG', 'proj/notes/n.txt']);
+    expect(inv.derived.map((d) => `${d.relPath}: ${d.reason}`).sort()).toEqual(['proj/.some_cache: cache', 'proj/.venv: Python environment', 'proj/my-env: Python environment']);
+    expect(inv.excluded).toEqual(expect.arrayContaining(['proj/.venv', 'proj/my-env', 'proj/.some_cache']));
+    expect(inv.problems).toEqual([]);
+  });
+
+  it('leaves out compiled Python and tool caches by name, in any folder', async () => {
+    const dir = await makeTempDir({ 'a/__pycache__/m.pyc': 'c', 'a/.pytest_cache/v': 'v', 'a/.dart_tool/x': 'x', 'a/m.py': 'm' });
+    expect(files(await scanLocal(dir, derivedOpts()))).toEqual(['a/m.py']);
+  });
+
+  it('leaves out a build folder only when Git ignores it and it sits next to a project file', async () => {
+    const dir = await makeTempDir({
+      // An Electron project: dist is output, build holds the icons and is not ignored.
+      'app/.git/HEAD': 'ref: refs/heads/main',
+      'app/.gitignore': 'node_modules/\ndist/\nout/\n',
+      'app/package.json': '{}',
+      'app/src/main.ts': 'm',
+      'app/dist/app.dmg': 'big',
+      'app/out/main.js': 'js',
+      'app/build/icon.png': 'icon',
+      // Ignored and named "build", but not next to a project file: hand-made, kept.
+      'app/paper/build/make_report.js': 'script',
+      'app/paper/report.docx': 'r',
+      // No repository: a name is not enough.
+      'docs/dist/handout.pdf': 'h',
+      'docs/package.json': '{}',
+      // A repository that does not ignore its "release" folder.
+      'lib/.git/HEAD': 'ref: refs/heads/main',
+      'lib/.gitignore': 'tmp/\n',
+      'lib/Makefile': 'all:',
+      'lib/release/notes.md': 'n',
+    });
+    await fs.writeFile(path.join(dir, 'app', '.gitignore'), 'node_modules/\ndist/\nout/\nbuild-tmp/\npaper/build/\n');
+    const inv = await scanLocal(dir, derivedOpts());
+    expect(inv.derived.map((d) => `${d.relPath}: ${d.reason}`).sort()).toEqual(['app/dist: build output ignored by Git', 'app/out: build output ignored by Git']);
+    expect(files(inv)).toEqual(
+      ['app/.git/HEAD', 'app/.gitignore', 'app/build/icon.png', 'app/package.json', 'app/paper/build/make_report.js', 'app/paper/report.docx', 'app/src/main.ts', 'docs/dist/handout.pdf', 'docs/package.json', 'lib/.git/HEAD', 'lib/.gitignore', 'lib/Makefile', 'lib/release/notes.md'].sort(),
+    );
+  });
+
+  it('leaves out a cache folder that Git ignores, uses nested .gitignore files, and starts again in a nested repository', async () => {
+    const dir = await makeTempDir({
+      'sdk/.git/HEAD': 'x',
+      'sdk/.gitignore': '/bin/cache/\n',
+      'sdk/bin/cache/artifacts/engine.zip': 'e',
+      'sdk/bin/tool': 't',
+      'sdk/tools/bin/cache/keep.txt': 'k',
+      'sdk/pkg/.gitignore': 'build/\n',
+      'sdk/pkg/pubspec.yaml': 'name: p',
+      'sdk/pkg/build/app.apk': 'apk',
+      // The outer repository ignores "dist" everywhere; the inner one has its own rules.
+      'outer/.git/HEAD': 'x',
+      'outer/.gitignore': 'dist\n',
+      'outer/inner/.git/HEAD': 'x',
+      'outer/inner/package.json': '{}',
+      'outer/inner/dist/kept.js': 'k',
+    });
+    const inv = await scanLocal(dir, derivedOpts());
+    expect(inv.derived.map((d) => d.relPath).sort()).toEqual(['sdk/bin/cache', 'sdk/pkg/build']);
+    expect(files(inv)).toEqual(expect.arrayContaining(['sdk/tools/bin/cache/keep.txt', 'outer/inner/dist/kept.js', 'sdk/bin/tool']));
+  });
+
+  it('keeps everything when the setting is off, except the excluded names', async () => {
+    const dir = await makeTempDir({ 'p/.git/HEAD': 'x', 'p/.gitignore': 'dist\n', 'p/package.json': '{}', 'p/dist/a.js': 'a', 'p/.venv/pyvenv.cfg': 'c', 'p/__pycache__/m.pyc': 'c' });
+    const inv = await scanLocal(dir, derivedOpts(false));
+    expect(files(inv)).toEqual(['p/.git/HEAD', 'p/.gitignore', 'p/.venv/pyvenv.cfg', 'p/dist/a.js', 'p/package.json']);
+    expect(inv.derived).toEqual([]);
   });
 });

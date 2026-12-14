@@ -180,6 +180,7 @@ export class SftpBackend implements DestinationBackend {
       maxPathLength: windows ? this.maxPathLength : LONG_PATH_LIMIT,
       extendPathLimit: windows ? (sig) => this.extendPathLimit(sig) : undefined,
       hashAlgorithm: this.hashingAvailable ? 'sha1Hash' : 'none',
+      nameRules: 'windows',
     };
   }
 

@@ -2,7 +2,8 @@ import { promises as fs, type Dirent } from 'node:fs';
 import * as path from 'node:path';
 import type { EngineOptions, LocalEntry, LocalInventory, LocalProblem } from './types.js';
 import { RESERVED_NAMES } from './backend.js';
-import { collisionKey, isOfficeLockFile, joinRel, toDestinationName, validateOneDriveName } from './names.js';
+import { isIgnoredFolder, parseGitIgnore, type GitContext } from './gitIgnore.js';
+import { collisionKey, isOfficeLockFile, joinRel, toDestinationName, validateName, type NameRules } from './names.js';
 
 export class ScanError extends Error {
   constructor(
@@ -21,6 +22,10 @@ export interface ScanOptions {
   /** Length of the destination path prefix (e.g. "/Mirror/Documents" or "D:\Backup\Documents"), to enforce maxPathLength. */
   destinationPrefixLength: number;
   maxPathLength: number;
+  /** Name rules of the destination; OneDrive's when omitted. */
+  nameRules?: NameRules;
+  /** Leave out the folders that tools make again: see `derivedFolderReason`. */
+  skipDerivedFolders?: boolean;
   signal?: AbortSignal;
   onProgress?: (filesSeen: number, dirsSeen: number) => void;
 }
@@ -31,8 +36,72 @@ export function scanOptionsFrom(opts: EngineOptions, destinationPrefixLength: nu
     excludePrefixes: opts.excludePrefixes,
     destinationPrefixLength,
     maxPathLength: opts.maxPathLength,
+    skipDerivedFolders: opts.skipDerivedFolders,
     signal,
   };
+}
+
+/**
+ * Names that build tools and package managers commonly give to what they make or download, and
+ * that people also give to folders of their own. A name is never enough: such a folder is left out
+ * only when the `.gitignore` of its repository ignores it (the project itself says it is not part of
+ * its sources) and it sits next to the file that describes the project (`PROJECT_FILES`), which is
+ * where tools put their output. A hand-made "build" folder deeper in the project is kept.
+ */
+export const OUTPUT_FOLDER_NAMES = new Set(['dist', 'build', 'out', 'release', 'target', 'bin', 'obj', 'coverage', 'vendor', 'Pods', 'Debug', 'Release', '.build', '_build']);
+
+/** Cache folders: for these, being ignored by Git is enough. */
+export const CACHE_FOLDER_NAMES = new Set(['cache', '.cache']);
+
+/** Files that describe a project to its build tool or package manager. */
+const PROJECT_FILES = new Set([
+  'package.json', 'pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt', 'Cargo.toml', 'pom.xml', 'build.gradle', 'build.gradle.kts',
+  'settings.gradle', 'settings.gradle.kts', 'pubspec.yaml', 'CMakeLists.txt', 'Makefile', 'go.mod', 'composer.json', 'Gemfile', 'Package.swift', 'Podfile',
+]);
+const PROJECT_FILE_SUFFIXES = ['.spec', '.xcodeproj', '.xcworkspace', '.sln', '.csproj'];
+
+function isProjectFile(name: string): boolean {
+  return PROJECT_FILES.has(name) || PROJECT_FILE_SUFFIXES.some((s) => name.endsWith(s));
+}
+
+/** First line of a CACHEDIR.TAG file (https://bford.info/cachedir/): the folder holds only a cache. */
+const CACHEDIR_SIGNATURE = 'Signature: 8a477f597d28d172789f06886806bc55';
+
+async function startsWith(file: string, text: string): Promise<boolean> {
+  let handle;
+  try {
+    handle = await fs.open(file, 'r');
+    const buf = Buffer.alloc(Buffer.byteLength(text));
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    return bytesRead === buf.length && buf.toString('utf8') === text;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+async function readRules(file: string): Promise<ReturnType<typeof parseGitIgnore>> {
+  try {
+    return parseGitIgnore(await fs.readFile(file, 'utf8'));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Why a folder is one that a tool makes again, or undefined when it is not:
+ *  - a Python virtual environment (it holds `pyvenv.cfg`), whatever its name;
+ *  - a cache folder marked as such by the tool that owns it (`CACHEDIR.TAG`);
+ *  - a folder named like a cache that the `.gitignore` of its repository ignores;
+ *  - a folder named like build output, ignored in the same way, next to a project file.
+ */
+async function derivedFolderReason(abs: string, name: string, srcRel: string, git: GitContext | undefined, inProject: boolean): Promise<string | undefined> {
+  if (await fs.access(path.join(abs, 'pyvenv.cfg')).then(() => true, () => false)) return 'Python environment';
+  if (await startsWith(path.join(abs, 'CACHEDIR.TAG'), CACHEDIR_SIGNATURE)) return 'cache';
+  if (git && CACHE_FOLDER_NAMES.has(name) && isIgnoredFolder(git, srcRel)) return 'cache ignored by Git';
+  if (git && inProject && OUTPUT_FOLDER_NAMES.has(name) && isIgnoredFolder(git, srcRel)) return 'build output ignored by Git';
+  return undefined;
 }
 
 /**
@@ -75,13 +144,15 @@ export async function scanLocal(rootPath: string, options: ScanOptions): Promise
     entries: new Map(),
     problems: [],
     excluded: [],
+    derived: [],
     scannedAt: Date.now(),
   };
   let filesSeen = 0;
   let dirsSeen = 0;
 
   // dirRel: path at the destination (substituted names); dirSrcRel: path on disk.
-  const walk = async (dirAbs: string, dirRel: string, dirSrcRel: string): Promise<void> => {
+  // git: the .gitignore files in effect in this folder, when it is inside a Git repository.
+  const walk = async (dirAbs: string, dirRel: string, dirSrcRel: string, git?: GitContext): Promise<void> => {
     if (signal?.aborted) throw new ScanError('Scan cancelled', 'cancelled');
     let dirents: Dirent[];
     try {
@@ -91,6 +162,19 @@ export async function scanLocal(rootPath: string, options: ScanOptions): Promise
       const kind = code === 'EACCES' || code === 'EPERM' ? 'permissionDenied' : 'ioError';
       throw new ScanError(`Cannot list folder "${dirRel || '.'}": ${code ?? String(err)}`, kind, dirRel);
     }
+
+    if (options.skipDerivedFolders) {
+      // A repository starts where there is a ".git" (a folder, or a file in a submodule or worktree):
+      // the rules of an enclosing repository stop there.
+      if (dirents.some((d) => d.name === '.git')) {
+        git = { layers: [{ base: dirSrcRel, rules: await readRules(path.join(dirAbs, '.git', 'info', 'exclude')) }], ignored: false };
+      }
+      if (git && !git.ignored && dirents.some((d) => d.name === '.gitignore' && d.isFile())) {
+        git = { ...git, layers: [...git.layers, { base: dirSrcRel, rules: await readRules(path.join(dirAbs, '.gitignore')) }] };
+      }
+    }
+
+    const inProject = options.skipDerivedFolders === true && dirents.some((d) => isProjectFile(d.name));
 
     const keys = new Map<string, string>(); // collisionKey of the destination name -> first name on disk
     const collided = new Set<string>(); // names on disk
@@ -104,6 +188,14 @@ export async function scanLocal(rootPath: string, options: ScanOptions): Promise
       if (RESERVED_NAMES.has(name) || options.excludeNames.has(name) || options.excludePrefixes.some((p) => name.startsWith(p)) || (isOfficeLockFile(name) && d.isFile())) {
         inventory.excluded.push(srcRel);
         continue;
+      }
+      if (options.skipDerivedFolders && d.isDirectory()) {
+        const reason = await derivedFolderReason(path.join(dirAbs, name), name, srcRel, git, inProject);
+        if (reason) {
+          inventory.excluded.push(srcRel);
+          inventory.derived.push({ relPath: srcRel, reason });
+          continue;
+        }
       }
 
       const destName = toDestinationName(name);
@@ -130,11 +222,11 @@ export async function scanLocal(rootPath: string, options: ScanOptions): Promise
       }
 
       if (st.isSymbolicLink()) {
-        inventory.problems.push({ kind: 'symlink', relPath: rel, ...src, detail: 'symbolic links are not followed and not mirrored' });
+        inventory.problems.push({ kind: 'symlink', relPath: rel, ...src, detail: 'symbolic link: links are not followed' });
         continue;
       }
       if (!st.isFile() && !st.isDirectory()) {
-        inventory.problems.push({ kind: 'special', relPath: rel, ...src, detail: 'not a regular file or folder' });
+        inventory.problems.push({ kind: 'special', relPath: rel, ...src, detail: 'not a regular file or folder (socket, pipe or device)' });
         continue;
       }
 
@@ -143,7 +235,7 @@ export async function scanLocal(rootPath: string, options: ScanOptions): Promise
         continue;
       }
 
-      const v = name.endsWith('.mirror-part') ? { ok: false, reason: 'suffix ".mirror-part" is reserved by Mirror' } : validateOneDriveName(destName);
+      const v = name.endsWith('.mirror-part') ? { ok: false, reason: 'suffix ".mirror-part" is reserved by Mirror' } : validateName(destName, options.nameRules);
       if (!v.ok) {
         inventory.problems.push({ kind: 'invalidName', relPath: rel, ...src, detail: v.reason ?? 'invalid name' });
         // A folder with an invalid name cannot exist remotely; do not descend.
@@ -158,7 +250,7 @@ export async function scanLocal(rootPath: string, options: ScanOptions): Promise
       if (st.isDirectory()) {
         dirsSeen++;
         inventory.entries.set(rel, { relPath: rel, ...src, name: destName, kind: 'dir', size: 0, mtimeMs: st.mtimeMs, ino: st.ino });
-        await walk(path.join(dirAbs, name), rel, srcRel);
+        await walk(path.join(dirAbs, name), rel, srcRel, git && { ...git, ignored: isIgnoredFolder(git, srcRel) });
       } else {
         filesSeen++;
         const entry: LocalEntry = { relPath: rel, ...src, name: destName, kind: 'file', size: st.size, mtimeMs: st.mtimeMs, ino: st.ino };

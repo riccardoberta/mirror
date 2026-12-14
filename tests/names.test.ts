@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { collisionKey, depthOf, isOfficeLockFile, parentOf, pathKey, toDestinationName, validateOneDriveName } from '../src/core/names.js';
+import { collisionKey, depthOf, isOfficeLockFile, parentOf, pathKey, toDestinationName, validateName, validateOneDriveName } from '../src/core/names.js';
 
 describe('validateOneDriveName', () => {
   it('accepts ordinary names, including hidden ones and bundles', () => {
@@ -22,6 +22,21 @@ describe('validateOneDriveName', () => {
     expect(validateOneDriveName('a ').ok).toBe(false);
     expect(validateOneDriveName('a.').ok).toBe(false);
     expect(validateOneDriveName('x'.repeat(256)).ok).toBe(false);
+  });
+});
+
+describe('validateName for a Windows disk', () => {
+  it('takes the names that only OneDrive and SharePoint refuse', () => {
+    for (const n of ['.lock', 'desktop.ini', 'Desktop.ini', 'a_vti_b', '~$folder']) {
+      expect(validateName(n, 'windows').ok, n).toBe(true);
+      expect(validateName(n, 'onedrive').ok, n).toBe(false);
+      expect(validateName(n).ok, n).toBe(false);
+    }
+  });
+  it('still refuses what Windows refuses', () => {
+    for (const n of ['CON', 'con.txt', 'LPT1', 'NUL', '.', '..', 'a.', 'a ', 'a\u0001b', 'a:b', 'x'.repeat(256)]) {
+      expect(validateName(n, 'windows').ok, n).toBe(false);
+    }
   });
 });
 

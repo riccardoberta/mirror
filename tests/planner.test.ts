@@ -18,7 +18,8 @@ function local(spec: Record<string, string | null>, problems: LocalProblem[] = [
     }
     entries.set(rel, content === null ? { relPath: rel, name, kind: 'dir', size: 0, mtimeMs: 1, ino: 0 } : { relPath: rel, name, kind: 'file', size: Buffer.byteLength(content), mtimeMs: 1, ino: 0 });
   }
-  return { rootPath: '/src', entries, problems, excluded: [], scannedAt: 0 };
+  return { rootPath: '/src', entries, problems, excluded: [],
+    derived: [], scannedAt: 0 };
 }
 
 function hashesFor(spec: Record<string, string | null>): Map<string, FileHashes> {
@@ -148,8 +149,16 @@ describe('planner: deletions', () => {
     const { plan, issues } = buildPlan({ local: l, remote: r, hashes: hashesFor({ 'dir/ok.txt': 'ok' }), allowEmptySourceToWipeDestination: false });
     const deleted = plan.ops.filter((o) => o.type.startsWith('delete')).map((o) => (o as { relPath: string }).relPath);
     expect(deleted.sort()).toEqual(['dir/stale.txt', 'other', 'other/old.txt']);
-    expect(issues.find((i) => i.code === 'local.symlink')?.severity).toBe('error');
+    expect(issues.find((i) => i.code === 'local.symlink')?.severity).toBe('warning');
     expect(issues.find((i) => i.code === 'remote.protected')?.relPath).toBe('dir/link.pdf');
+  });
+
+  it('reports links and special files as warnings, and everything else that is not mirrored as errors', () => {
+    const kinds: LocalProblem['kind'][] = ['symlink', 'special', 'invalidName', 'pathTooLong', 'unreadable', 'cloudPlaceholder'];
+    const problems: LocalProblem[] = kinds.map((kind) => ({ kind, relPath: `p/${kind}`, detail: kind }));
+    const { issues } = buildPlan({ local: local({ 'ok.txt': 'ok' }, problems), remote: remote({}), hashes: hashesFor({}), allowEmptySourceToWipeDestination: false });
+    const severityOf = Object.fromEntries(issues.filter((i) => i.code.startsWith('local.')).map((i) => [i.code.slice(6), i.severity]));
+    expect(severityOf).toEqual({ symlink: 'warning', special: 'warning', invalidName: 'error', pathTooLong: 'error', unreadable: 'error', cloudPlaceholder: 'error' });
   });
 
   it('protects the whole subtree below an invalid-name folder', () => {

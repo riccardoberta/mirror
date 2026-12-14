@@ -134,6 +134,7 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
     const pathLimitIssues: Issue[] = [];
     const scan = (withProgress: boolean): Promise<LocalInventory> => {
       const scanOpts = scanOptionsFrom({ ...options, maxPathLength }, info.destinationPrefixLength, signal);
+      scanOpts.nameRules = info.nameRules;
       if (withProgress) scanOpts.onProgress = (files, dirs) => emit('scanningLocal', `Scanning local folder (${files} files, ${dirs} folders)`);
       return scanLocal(pair.sourcePath, scanOpts);
     };
@@ -167,6 +168,10 @@ async function runPair(input: PairRunInput): Promise<PairRunResult> {
         return abort(`source.${err.code}`, `${err.message}. The pair was skipped and nothing was deleted at the destination.`);
       }
       throw err;
+    }
+    if (local.derived.length > 0) {
+      const shown = local.derived.slice(0, 40).map((d) => `${d.relPath} (${d.reason})`).join(', ');
+      log(`[${pair.label} → ${backend.label}] ${local.derived.length} folder(s) left out as build output or downloaded libraries: ${shown}${local.derived.length > 40 ? ', …' : ''}`);
     }
     const substituted = [...local.entries.values()].filter((e) => e.sourceRelPath !== undefined && e.name !== e.sourceRelPath.slice(e.sourceRelPath.lastIndexOf('/') + 1)).length;
     if (substituted > 0) log(`[${pair.label} → ${backend.label}] ${substituted} item(s) with characters not allowed at the destination are stored under substituted names`);

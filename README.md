@@ -149,8 +149,8 @@ started.
 | Outcome | Meaning |
 |---|---|
 | **Completed** | Every enabled pair was mirrored and verified; no divergences remain. |
-| **Completed with warnings** | Same, with non-blocking notes (e.g. a name that differs from OneDrive only by case). |
-| **Incomplete** | Something could not be mirrored: an upload failed, an item is not representable on OneDrive (symlink, invalid name, …), an item changed on OneDrive or locally during the run. Deletions are skipped for any pair whose copies failed. Fix the cause and run Clone again. |
+| **Completed with warnings** | Same, with notes that need no action: symbolic links, sockets and other items that are not files with content of their own (they are never mirrored), or a name that differs from OneDrive only by case. |
+| **Incomplete** | Something could not be mirrored: an upload failed, an item is not representable at the destination (invalid name, path too long, …), an item changed on OneDrive or locally during the run. Deletions are skipped for any pair whose copies failed. Fix the cause and run Clone again. |
 | **Skipped (not safe to run)** | The pair was not touched at all: source missing/unreadable/not a folder, source empty while the destination is not, or destination moved/renamed/deleted on OneDrive. |
 | **Cancelled** | You pressed Cancel. No deletion is executed after a cancellation. |
 | **Failed** | The run could not start (not signed in, token expired, account mismatch). |
@@ -195,6 +195,10 @@ list with the exact behaviour is in [`docs/LIMITS.md`](docs/LIMITS.md).
 - **Hidden files** (dotfiles) are mirrored. A short default exclusion list (`.DS_Store`, `.localized`,
   `Icon\r`, `.Trashes`, `.Spotlight-V100`, `.fseventsd`, `.TemporaryItems`, `._*` AppleDouble files,
   `desktop.ini`, `Thumbs.db`, `node_modules`, …) is configurable.
+- **Build output and downloaded libraries** are left out (a switch in Settings, on by default): Python
+  virtual environments, cache folders, compiled Python and tool caches, and folders such as `dist` or
+  `build` that the project's own `.gitignore` ignores. A folder that merely has such a name is kept.
+  The rules are in [`docs/LIMITS.md`](docs/LIMITS.md).
 - **macOS packages/bundles** (`.app`, `.rtfd`, `.pages`, `.photoslibrary`, …) are mirrored as ordinary
   folders with their inner files.
 - **Symbolic links** are not followed and not uploaded (so links pointing outside the source are never
@@ -205,8 +209,9 @@ list with the exact behaviour is in [`docs/LIMITS.md`](docs/LIMITS.md).
 - **Office lock files** (`~$report.docx`, left by Word/Excel/PowerPoint while a document is open) are
   always skipped, like the excluded names.
 - **Other names the destination cannot store** (control characters, leading/trailing spaces, trailing
-  period, reserved names such as `CON`, `.lock`, `desktop.ini`, `_vti_`, names over 255 characters,
-  over-long full paths) are reported; the item is not mirrored. The full-path limit is 400 characters on
+  period, reserved names such as `CON`, names over 255 characters, over-long full paths) are reported;
+  the item is not mirrored. OneDrive also refuses `.lock`, `desktop.ini` and names with `_vti_`; a
+  remote disk takes them. The full-path limit is 400 characters on
   OneDrive; on a Windows remote disk it is 240 unless the machine accepts long paths, which Mirror
   checks by itself (see `docs/REMOTE_DISK_SFTP.md`).
 - **Name collisions** (`Report.pdf` and `report.pdf` in the same folder, or two names that become equal

@@ -47,7 +47,8 @@ export function MainView({ state, progress, isMac, onError }: Props) {
   const usesOneDrive = state.pairs.some((p) => p.target === 'onedrive');
   const usesSftp = state.pairs.some((p) => p.target === 'sftp');
   const lastRun = state.lastRun;
-  const errorCount = lastRun?.issues.filter((i) => i.severity === 'error').length ?? 0;
+  // What the Details button counts: the errors, or the warnings when there are no errors.
+  const errorCount = lastRun?.issues.filter((i) => i.severity === 'error').length || (lastRun?.issues.length ?? 0);
 
   const act = async (fn: () => Promise<unknown>): Promise<void> => {
     setBusy(true);
